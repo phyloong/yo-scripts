@@ -25,7 +25,7 @@ function X.SleepTimeout {
         'Minutes' { $timeout = $Minutes * 60 }
         'Seconds' { $timeout = $Seconds }
         'Show' {
-            $output = powercfg /QUERY $guid SUB_SLEEP STANDBYIDLE
+            powercfg /QUERY $guid SUB_SLEEP STANDBYIDLE
             return
         }
         Default {

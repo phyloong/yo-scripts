@@ -33,7 +33,13 @@ function X.SleepTimeout {
             return
         }
     }
-    powercfg /SETACVALUEINDEX $guid SUB_SLEEP STANDBYIDLE $timeout
+    if ((Get-CimInstance -Class Win32_Battery).BatteryStatus -eq 1) {
+        powercfg /SETDCVALUEINDEX $guid SUB_SLEEP STANDBYIDLE $timeout
+        Write-Host ":) Set DC sleep timeout to $timeout seconds"
+    } else {
+        powercfg /SETACVALUEINDEX $guid SUB_SLEEP STANDBYIDLE $timeout
+        Write-Host ":) Set AC sleep timeout to $timeout seconds"
+    }
 }
 
 function X.CreateFolderAndShortcut {

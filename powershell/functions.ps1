@@ -75,3 +75,114 @@ function X.GetTarget {
     $shortcut = $WScriptShell.CreateShortcut($Path)
     Write-Host $shortcut.TargetPath
 }
+
+<#
+.SYNOPSIS
+    Accept a list of app IDs to update them via winget.
+
+.PARAMETER Apps
+    A list of app IDs.
+#>
+function X.WinUp {
+    param (
+        [array]$Apps
+    )
+
+    if ($Apps.Length -eq 0) {
+        winget upgrade
+        return
+    }
+
+    foreach ($app in $Apps) {
+        Write-Host -ForegroundColor Green ">>> Upgrading $app ..."
+        if (-not $app.Contains(".")) {
+            winget upgrade $app
+        }
+        $parts = $app.Split(".", 2)
+        $dir = $parts[1]
+        $dir = "C:\APPs\$dir"
+        winget upgrade $app -l $dir
+    }
+}
+
+<#
+.SYNOPSIS
+    Accept a list of app IDs to install them via winget.
+
+.PARAMETER Apps
+    A list of app IDs.
+#>
+function X.WinIn {
+    param (
+        [array]$Apps
+    )
+
+    if ($Apps.Length -eq 0) {
+        Write-Host -ForegroundColor Red "Empty array."
+        return
+    }
+
+    foreach ($app in $Apps) {
+        if ($app.Contains(".")) {
+            $parts = $app.Split(".", 2)
+            $dir = $parts[1]
+            $dir = "C:\Program Files\$dir"
+            Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
+            winget install $app -l $dir --accept-package-agreements --accept-source-agreements
+            return
+        }
+        winget install $app --accept-package-agreements --accept-source-agreements
+    }
+}
+
+<#
+.SYNOPSIS
+    Accept a list of app IDs to uninstall them via winget.
+
+.PARAMETER Apps
+    A list of app IDs.
+#>
+function X.WinRm {
+    param (
+        [array]$Apps
+    )
+
+    if ($Apps.Length -eq 0) {
+        Write-Host -ForegroundColor Red "Empty array."
+        return
+    }
+
+    foreach ($app in $Apps) {
+        Write-Host -ForegroundColor Green ">>> Uninstalling $app ..."
+        winget uninstall $app
+    }
+}
+
+<#
+.SYNOPSIS
+    Accept a pattern string and use it to find packages via winget.
+
+.PARAMETER Apps
+    A pattern string.
+#>
+function X.WinSe {
+    param (
+        [Parameter(Mandatory)]
+        [string]$Ptn
+    )
+
+    winget search $Ptn --accept-source-agreements
+}
+
+function X.SwitchIm {
+    $main_key = "HKEY_CURRENT_USER\SOFTWARE\Microsoft\InputMethod\Settings\CHS"
+    $key_name = "Enable Double Pinyin"
+    REG QUERY $main_key /v $key_name | FINDSTR /i 0x1
+    if ($?) {
+        REG ADD $main_key /v $key_name /t REG_DWORD /d 0x0 /f
+        Write-Host -ForegroundColor Green Switched to Full Pinyin
+    } else {
+        REG ADD $main_key /v $key_name /t REG_DWORD /d 0x1 /f
+        Write-Host -ForegroundColor Green Switched to Double Pinyin
+    }
+}

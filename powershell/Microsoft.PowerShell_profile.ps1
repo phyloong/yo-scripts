@@ -39,11 +39,16 @@ Set-PSReadLineKeyHandler -Chord Alt+Backspace -Function KillWord
 Set-PSReadLineKeyHandler -Chord Ctrl+Delete -Function BackwardKillWord
 Set-PSReadLineKeyHandler -Chord Alt+Delete -Function KillWord
 
-# 遍历同目录下的.powershell目录，执行其中的.ps1文件
-$powershellDir = Join-Path -Path $PSScriptRoot -ChildPath ".profiles"
-if (Test-Path $powershellDir) {
-    Get-ChildItem -Path $powershellDir -Filter "*.ps1" -File | ForEach-Object {
-        Write-Host -ForegroundColor Green "Loading script: $($_.Name)"
-        . $_.FullName
+$PwshDirs = @{
+    completion = ".completions";
+    script = ".profiles"
+}
+foreach ($kv in $PwshDirs.GetEnumerator()) {
+    $tmpDir = Join-Path -Path $PSScriptRoot -ChildPath $($kv.Value)
+    if (Test-Path $tmpDir) {
+        Get-ChildItem -Path $tmpDir/* -Include *.ps1,*.bat -File | ForEach-Object {
+            Write-Host -ForegroundColor Green "Loading $($kv.Key): $($_.Name)"
+            . $_.FullName
+        }
     }
 }

@@ -95,13 +95,7 @@ function X.WinUp {
 
     foreach ($app in $Apps) {
         Write-Host -ForegroundColor Green ">>> Upgrading $app ..."
-        if (-not $app.Contains(".")) {
-            winget upgrade $app
-        }
-        $parts = $app.Split(".", 2)
-        $dir = $parts[1]
-        $dir = "C:\APPs\$dir"
-        winget upgrade $app -l $dir
+        winget upgrade $app --accept-package-agreements --accept-source-agreements
     }
 }
 
@@ -111,27 +105,37 @@ function X.WinUp {
 
 .PARAMETER Apps
     A list of app IDs.
+
+.PARAMETER Location
+    A base folder path. When specified, winget installs the app to Location\AppName using the -l option.
 #>
 function X.WinIn {
     param (
-        [array]$Apps
+        [string[]]$Apps,
+        [string]$Location
     )
 
-    if ($Apps.Length -eq 0) {
-        Write-Host -ForegroundColor Red "Empty array."
+    if ($Apps.Count -eq 0) {
+        Write-Host -ForegroundColor Red "Empty array. Exiting..."
         return
     }
 
     foreach ($app in $Apps) {
-        if ($app.Contains(".")) {
+        $wingetArgs = @($app, "--accept-package-agreements", "--accept-source-agreements")
+        if ($Location && $app.Contains(".")) {
+            if (!(Test-Path $Location)) {
+                Write-Host -ForegroundColor Yellow "Warning: Location '$Location' does not exist, creating it..."
+                New-Item -Path $Location -ItemType Directory -Force | Out-Null
+            }
             $parts = $app.Split(".", 2)
-            $dir = $parts[1]
-            $dir = "C:\Program Files\$dir"
+            $dir = Join-Path $Location $parts[1]
+            $dir = [System.IO.Path]::GetFullPath($dir)
             Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
-            winget install $app -l $dir --accept-package-agreements --accept-source-agreements
-            return
+            $wingetArgs += @("-l", $dir)
+        } else {
+            Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
         }
-        winget install $app --accept-package-agreements --accept-source-agreements
+        winget install @wingetArgs
     }
 }
 

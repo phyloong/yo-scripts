@@ -122,7 +122,7 @@ function X.WinIn {
 
     foreach ($app in $Apps) {
         $wingetArgs = @($app, "--accept-package-agreements", "--accept-source-agreements")
-        if ($Location && $app.Contains(".")) {
+        if ($Location -and $app.Contains(".")) {
             if (!(Test-Path $Location)) {
                 Write-Host -ForegroundColor Yellow "Warning: Location '$Location' does not exist, creating it..."
                 New-Item -Path $Location -ItemType Directory -Force | Out-Null

@@ -95,7 +95,7 @@ function X.WinUp {
 
     foreach ($app in $Apps) {
         Write-Host -ForegroundColor Green ">>> Upgrading $app ..."
-        winget upgrade $app --accept-package-agreements --accept-source-agreements
+        winget upgrade $app --accept-package-agreements --accept-source-agreements --architecture x64
     }
 }
 
@@ -121,7 +121,7 @@ function X.WinIn {
     }
 
     foreach ($app in $Apps) {
-        $wingetArgs = @($app, "--accept-package-agreements", "--accept-source-agreements")
+        $wingetArgs = @($app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64")
         if ($Location -and $app.Contains(".")) {
             if (!(Test-Path $Location)) {
                 Write-Host -ForegroundColor Yellow "Warning: Location '$Location' does not exist, creating it..."

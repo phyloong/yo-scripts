@@ -76,6 +76,34 @@ function X.GetTarget {
     Write-Host $shortcut.TargetPath
 }
 
+function X._InvokeWinget_ {
+    param (
+        [string]$Subcommand,
+        [string[]]$ArgsArray
+    )
+
+    # 1. Try normal execution
+    winget $Subcommand @ArgsArray
+    $exitCode = $LASTEXITCODE
+
+    # 2. If failed and not an admin, try elevation
+    if ($exitCode -ne 0) {
+        $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            Write-Host ">>> Operation failed, attempting to elevate..." -ForegroundColor Cyan
+            
+            # Prefer sudo (Windows 11)
+            if (Get-Command sudo -ErrorAction SilentlyContinue) {
+                sudo winget $Subcommand @ArgsArray
+            } else {
+                # Fallback to traditional new window elevation
+                $argString = "$Subcommand " + ($ArgsArray | ForEach-Object { if ($_ -match ' ') { "`"$_`"" } else { $_ } } | Out-String).Trim()
+                Start-Process powershell.exe -ArgumentList "-NoProfile", "-Command", "winget $argString; pause" -Verb RunAs -Wait
+            }
+        }
+    }
+}
+
 <#
 .SYNOPSIS
     Accept a list of app IDs to update them via winget.
@@ -89,13 +117,13 @@ function X.WinUp {
     )
 
     if ($Apps.Length -eq 0) {
-        winget upgrade
+        X._InvokeWinget_ "upgrade" @()
         return
     }
 
     foreach ($app in $Apps) {
         Write-Host -ForegroundColor Green ">>> Upgrading $app ..."
-        winget upgrade $app --accept-package-agreements --accept-source-agreements --architecture x64
+        X._InvokeWinget_ "upgrade" @($app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64")
     }
 }
 
@@ -135,7 +163,7 @@ function X.WinIn {
         } else {
             Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
         }
-        winget install @wingetArgs
+        X._InvokeWinget_ "install" $wingetArgs
     }
 }
 
@@ -158,7 +186,7 @@ function X.WinRm {
 
     foreach ($app in $Apps) {
         Write-Host -ForegroundColor Green ">>> Uninstalling $app ..."
-        winget uninstall $app
+        X._InvokeWinget_ "uninstall" @($app)
     }
 }
 

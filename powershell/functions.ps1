@@ -90,15 +90,20 @@ function X._InvokeWinget_ {
     if ($exitCode -ne 0) {
         $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
         if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-            Write-Host ">>> Operation failed, attempting to elevate..." -ForegroundColor Cyan
-            
-            # Prefer sudo (Windows 11)
-            if (Get-Command sudo -ErrorAction SilentlyContinue) {
-                sudo winget $Subcommand @ArgsArray
-            } else {
-                # Fallback to traditional new window elevation
-                $argString = "$Subcommand " + ($ArgsArray | ForEach-Object { if ($_ -match ' ') { "`"$_`"" } else { $_ } } | Out-String).Trim()
-                Start-Process powershell.exe -ArgumentList "-NoProfile", "-Command", "winget $argString; pause" -Verb RunAs -Wait
+            # Only elevate if the error is related to permissions:
+            # 0x80070005: Access Denied
+            # 0x800702e4: The requested operation requires elevation
+            if (@(0x80070005, 0x800702e4) -contains ($exitCode -band 0xFFFFFFFF)) {
+                Write-Host ">>> Operation failed due to insufficient permissions, attempting to elevate..." -ForegroundColor Cyan
+                
+                # Prefer sudo (Windows 11)
+                if (Get-Command sudo -ErrorAction SilentlyContinue) {
+                    sudo winget $Subcommand @ArgsArray
+                } else {
+                    # Fallback to traditional new window elevation
+                    $argString = "$Subcommand " + ($ArgsArray | ForEach-Object { if ($_ -match ' ') { "`"$_`"" } else { $_ } } | Out-String).Trim()
+                    Start-Process powershell.exe -ArgumentList "-NoProfile", "-Command", "winget $argString; pause" -Verb RunAs -Wait
+                }
             }
         }
     }

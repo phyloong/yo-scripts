@@ -95,7 +95,7 @@ function X._InvokeWinget_ {
             # 0x800702e4: The requested operation requires elevation
             if (@(0x80070005, 0x800702e4) -contains ($exitCode -band 0xFFFFFFFF)) {
                 Write-Host ">>> Operation failed due to insufficient permissions, attempting to elevate..." -ForegroundColor Cyan
-                
+
                 # Prefer sudo (Windows 11)
                 if (Get-Command sudo -ErrorAction SilentlyContinue) {
                     sudo winget $Subcommand @ArgsArray
@@ -128,7 +128,11 @@ function X.WinUp {
 
     foreach ($app in $Apps) {
         Write-Host -ForegroundColor Green ">>> Upgrading $app ..."
-        X._InvokeWinget_ "upgrade" @($app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64")
+        if ($app.Contains(".")) {
+            X._InvokeWinget_ "upgrade" @("--id", $app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
+        } else {
+            X._InvokeWinget_ "upgrade" @($app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
+        }
     }
 }
 
@@ -154,7 +158,7 @@ function X.WinIn {
     }
 
     foreach ($app in $Apps) {
-        $wingetArgs = @($app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64")
+        $wingetArgs = @("--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
         if ($Location -and $app.Contains(".")) {
             if (!(Test-Path $Location)) {
                 Write-Host -ForegroundColor Yellow "Warning: Location '$Location' does not exist, creating it..."
@@ -164,9 +168,10 @@ function X.WinIn {
             $dir = Join-Path $Location $parts[1]
             $dir = [System.IO.Path]::GetFullPath($dir)
             Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
-            $wingetArgs += @("-l", $dir)
+            $wingetArgs += @("-l", $dir, "--id", $app)
         } else {
             Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
+            $wingetArgs += @($app)
         }
         X._InvokeWinget_ "install" $wingetArgs
     }
@@ -191,7 +196,11 @@ function X.WinRm {
 
     foreach ($app in $Apps) {
         Write-Host -ForegroundColor Green ">>> Uninstalling $app ..."
-        X._InvokeWinget_ "uninstall" @($app)
+        if ($app.Contains(".")) {
+            X._InvokeWinget_ "uninstall" @("--id", $app)
+        } else {
+            X._InvokeWinget_ "uninstall" @($app)
+        }
     }
 }
 
@@ -208,7 +217,7 @@ function X.WinSe {
         [string]$Ptn
     )
 
-    winget search $Ptn --accept-source-agreements
+    winget search $Ptn --accept-package-agreements --accept-source-agreements
 }
 
 function X.SwitchIm {

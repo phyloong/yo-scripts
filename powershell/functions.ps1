@@ -149,7 +149,7 @@ function X.WinUp {
 function X.WinIn {
     param (
         [string[]]$Apps,
-        [string]$Location
+        [string]$Location = "C:\APPs"
     )
 
     if ($Apps.Count -eq 0) {
@@ -159,8 +159,8 @@ function X.WinIn {
 
     foreach ($app in $Apps) {
         $wingetArgs = @("--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
-        if ($Location -and $app.Contains(".")) {
-            if (!(Test-Path $Location)) {
+        if ($app.Contains(".")) {
+            if ($Location -and !(Test-Path $Location)) {
                 Write-Host -ForegroundColor Yellow "Warning: Location '$Location' does not exist, creating it..."
                 New-Item -Path $Location -ItemType Directory -Force | Out-Null
             }
@@ -168,10 +168,10 @@ function X.WinIn {
             $dir = Join-Path $Location $parts[1]
             $dir = [System.IO.Path]::GetFullPath($dir)
             Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
-            $wingetArgs += @("-l", $dir, "--id", $app)
+            $wingetArgs += @("-l", "$dir", "--id", "$app")
         } else {
             Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
-            $wingetArgs += @($app)
+            $wingetArgs += @("$app")
         }
         X._InvokeWinget_ "install" $wingetArgs
     }

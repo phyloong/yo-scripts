@@ -28,7 +28,7 @@ $PSReadLineOptions = @{
         Type               = '#8A2BE2'  # BlueViolet
         Variable           = 'DarkGreen'
         Parameter          = 'DarkCyan'
-        ContinuationPrompt = '#C6E2FF'  # SlateGray
+        ContinuationPrompt = '#C6E2FF'  # LightSteelBlue-ish
         Default            = 'DarkCyan'
 
         Emphasis           = '#FF7F00'  # DarkOrange
@@ -55,6 +55,7 @@ Set-PSReadLineKeyHandler -Chord Alt+Delete -Function KillWord
 $coreDir = Join-Path $PSScriptRoot 'core'
 if (Test-Path $coreDir) {
     foreach ($f in Get-ChildItem -Path (Join-Path $coreDir '*') -Include *.ps1 -File | Sort-Object Name) {
+        Write-Host -ForegroundColor Green "Loading core: $($f.Name)"
         . $f.FullName
     }
 } else {

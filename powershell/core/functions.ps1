@@ -28,10 +28,6 @@ function X.SleepTimeout {
             powercfg /QUERY $guid SUB_SLEEP STANDBYIDLE
             return
         }
-        Default {
-            Write-Error ":( Please use -Set and specify -Hours, -Minutes, or -Seconds"
-            return
-        }
     }
     if ((Get-CimInstance -Class Win32_Battery).BatteryStatus -eq 1) {
         powercfg /SETDCVALUEINDEX $guid SUB_SLEEP STANDBYIDLE $timeout
@@ -102,6 +98,51 @@ $script:_InvokeWinget_ = {
             Write-Host -ForegroundColor Cyan "    $cmdLine"
         }
     }
+}
+
+# Shared proxy helpers as script-level ScriptBlocks (not functions).
+# Invisible to Get-Command/tab-completion, but reused by both X.GetSystemProxy
+# and X.SetProxy (AGENTS.md: helpers shared across public functions live at
+# script scope; only single-consumer helpers stay in-function as ScriptBlocks).
+# Ensures an address is a complete URL with a scheme, so proxy consumers accept it.
+$script:_EnsureProxyScheme_ = {
+    param([string]$Address)
+    if ([string]::IsNullOrWhiteSpace($Address)) { return $Address }
+    if ($Address -match '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { return $Address }
+    return "http://$Address"
+}
+
+# Parses "http=...;https=..." or a single address into an @(http, https) array,
+# normalizing bare host:port to a complete URL. Returns @($http, $https); index with [0]/[1].
+$script:_ResolveProxy_ = {
+    param([string]$ProxyString)
+    $http = $null
+    $https = $null
+
+    if ($ProxyString -match '=') {
+        # Format: http=addr1;https=addr2
+        $parts = $ProxyString -split ';'
+        foreach ($part in $parts) {
+            if ($part -match '^(?<proto>http|https)=(?<addr>.+)$') {
+                $proto = $Matches['proto']
+                $addr = $Matches['addr']
+                if ($proto -eq 'http') { $http = $addr }
+                if ($proto -eq 'https') { $https = $addr }
+            }
+        }
+        # Fallback: if only one protocol is present, the other inherits it
+        if (-not $http -and $https) { $http = $https }
+        if (-not $https -and $http) { $https = $http }
+    } else {
+        # Single address, used for both http and https
+        $http = $ProxyString
+        $https = $ProxyString
+    }
+
+    if ($http) { $http = & $script:_EnsureProxyScheme_ $http }
+    if ($https) { $https = & $script:_EnsureProxyScheme_ $https }
+
+    return ,($http, $https)
 }
 
 <#
@@ -215,7 +256,9 @@ function X.WinSe {
         [string]$Ptn
     )
 
-    winget search $Ptn --accept-package-agreements --accept-source-agreements
+    # $Ptn is a search query (not an ID), so it is passed positionally rather than via --id,
+    # matching the non-dotted branch of the other X.Win* wrappers.
+    & $script:_InvokeWinget_ "search" @($Ptn, "--accept-package-agreements", "--accept-source-agreements")
 }
 
 function X.SwitchIm {
@@ -311,49 +354,8 @@ function X.RegisterXiaoHe {
     Returns the current system proxy configuration.
 #>
 function X.GetSystemProxy {
-    # Private helpers live in this function's scope only: they are invisible to
-    # Get-Command, do not appear in tab-completion, and cannot be invoked by the
-    # user. This is PowerShell's native scoping mechanism for true encapsulation.
-
-    # Ensures an address is a complete URL with a scheme, so proxy consumers accept it.
-    $ensureScheme = {
-        param([string]$Address)
-        if ([string]::IsNullOrWhiteSpace($Address)) { return $Address }
-        if ($Address -match '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { return $Address }
-        return "http://$Address"
-    }
-
-    # Parses "http=...;https=..." or a single address into an @(http, https) array.
-    $resolveProxy = {
-        param([string]$ProxyString)
-        $http = $null
-        $https = $null
-
-        if ($ProxyString -match '=') {
-            # Format: http=addr1;https=addr2
-            $parts = $ProxyString -split ';'
-            foreach ($part in $parts) {
-                if ($part -match '^(?<proto>http|https)=(?<addr>.+)$') {
-                    $proto = $Matches['proto']
-                    $addr = $Matches['addr']
-                    if ($proto -eq 'http') { $http = $addr }
-                    if ($proto -eq 'https') { $https = $addr }
-                }
-            }
-            # Fallback: if only one protocol is present, the other inherits it
-            if (-not $http -and $https) { $http = $https }
-            if (-not $https -and $http) { $https = $http }
-        } else {
-            # Single address, used for both http and https
-            $http = $ProxyString
-            $https = $ProxyString
-        }
-
-        if ($http) { $http = & $ensureScheme $http }
-        if ($https) { $https = & $ensureScheme $https }
-
-        return ,($http, $https)
-    }
+    # Proxy parsing is delegated to the shared $script:_ResolveProxy_ helper
+    # (defined once at script scope, reused by X.SetProxy too).
 
     $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
     try {
@@ -363,7 +365,7 @@ function X.GetSystemProxy {
         if ([string]::IsNullOrEmpty($server)) { return $null }
         $override = (Get-ItemProperty -Path $regPath -Name "ProxyOverride" -ErrorAction SilentlyContinue).ProxyOverride
 
-        $proxies = & $resolveProxy $server
+        $proxies = & $script:_ResolveProxy_ $server
         $http = $proxies[0]
         $https = $proxies[1]
         if (-not $http -and -not $https) { return $null }
@@ -419,38 +421,11 @@ function X.SetProxy {
         [string]$NoProxy
     )
 
-    # Private helper: parses "http=...;https=..." or a single address into an @(http, https) array,
-    # normalizing bare host:port to a complete URL. Local to this function only.
-    $ensureScheme = {
-        param([string]$Address)
-        if ([string]::IsNullOrWhiteSpace($Address)) { return $Address }
-        if ($Address -match '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { return $Address }
-        return "http://$Address"
-    }
-    $resolveProxy = {
-        param([string]$ProxyString)
-        $http = $null
-        $https = $null
-        if ($ProxyString -match '=') {
-            $parts = $ProxyString -split ';'
-            foreach ($part in $parts) {
-                if ($part -match '^(?<proto>http|https)=(?<addr>.+)$') {
-                    $proto = $Matches['proto']
-                    $addr = $Matches['addr']
-                    if ($proto -eq 'http') { $http = $addr }
-                    if ($proto -eq 'https') { $https = $addr }
-                }
-            }
-            if (-not $http -and $https) { $http = $https }
-            if (-not $https -and $http) { $https = $http }
-        } else {
-            $http = $ProxyString
-            $https = $ProxyString
-        }
-        if ($http) { $http = & $ensureScheme $http }
-        if ($https) { $https = & $ensureScheme $https }
-        return ,($http, $https)
-    }
+    # Proxy parsing is delegated to the shared $script:_ResolveProxy_ helper.
+    # $sysProxy is read at most once per call (lazily, only when a section needs
+    # the system fallback), so the default path no longer hits the registry twice.
+    $sysProxy = $null
+    $sysProxyRead = $false
 
     # ----- 1. Resolve HTTP_PROXY and HTTPS_PROXY -----
     $useCustomProxy = $PSBoundParameters.ContainsKey('ProxyServer')
@@ -463,7 +438,7 @@ function X.SetProxy {
             Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
             Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
         } else {
-            $proxies = & $resolveProxy $ProxyServer
+            $proxies = & $script:_ResolveProxy_ $ProxyServer
             $httpProxy = $proxies[0]
             $httpsProxy = $proxies[1]
             if (-not $httpProxy -and -not $httpsProxy) {
@@ -474,6 +449,7 @@ function X.SetProxy {
         }
     } else {
         $sysProxy = X.GetSystemProxy
+        $sysProxyRead = $true
         if ($sysProxy -and $sysProxy.Enabled) {
             $httpProxy = $sysProxy.HTTP
             $httpsProxy = $sysProxy.HTTPS
@@ -505,7 +481,12 @@ function X.SetProxy {
             Write-Host ":) Set NO_PROXY = $noProxyFormatted" -ForegroundColor Green
         }
     } else {
-        $sysProxy = X.GetSystemProxy
+        # Read system settings only if section 1 didn't already (i.e. a custom
+        # -ProxyServer was given but -NoProxy was not).
+        if (-not $sysProxyRead) {
+            $sysProxy = X.GetSystemProxy
+            $sysProxyRead = $true
+        }
         if ($sysProxy -and $sysProxy.Enabled -and $sysProxy.Override) {
             $noProxyFormatted = $sysProxy.Override -replace ';', ',' -replace '\s+', ''
             $env:NO_PROXY = $noProxyFormatted

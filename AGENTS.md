@@ -50,6 +50,25 @@ Add a new always-loaded script by dropping it into `powershell/core/`; drop mach
 
 Recent commits follow Conventional Commits scoped to `powershell` (e.g. `feat(powershell): ...`, `fix(powershell): ...`). Match this format for new commits.
 
+## Branching & merge workflow
+
+**Do not start this workflow (branch/commit/merge/push) unless the user has explicitly told you to.** Recording or describing the flow here does not authorize executing it on its own. Wait for an explicit user instruction before running any git operation that lands changes.
+
+Land changes on `main` via a temp branch **only when the work was done directly on `main`** (i.e. the working tree already has uncommitted changes on `main` and you need to isolate them). If you are already on a feature/topic branch, skip the temp-branch step and commit there directly.
+
+Flow (the temp-branch steps are conditional, as above):
+
+1. **Verify first** — never commit unverified work. For PowerShell, parse-then-smoke: syntax-check with `[System.Management.Automation.Language.Parser]::ParseFile`, then dot-source and check functions are visible / script-level helpers stay hidden / parsing behavior is unchanged. (On a 5.1-only machine use `powershell.exe -NoProfile -Command ...`; `AGENTS.md` examples use `pwsh`.)
+2. **(Conditional) branch off `main`** — `git checkout -b <type>/<scope>` (e.g. `fix/code-review-cleanup`). Skip if already on a branch.
+3. **Commit in logical groups** following Conventional Commits scoped to `powershell`. Stage with explicit file paths (`git add <file>...`), **not** `git add -A`/`-A` — there are untracked/ignored local files (e.g. `.claude/`) that must never be committed.
+4. **Return to `main`** — `git checkout main`.
+5. **Merge with history** — `git merge --no-ff <branch> -m "Merge branch '<branch>' into main"`. `--no-ff` + an explicit message keeps the per-branch merge visible (auditable, bisectable) and matches the existing log style.
+6. **Push** — `git push origin main`. If push fails (e.g. authentication error), suggest the user run `! git push origin main` manually so they can enter credentials in their terminal.
+7. **Delete the branch** — `git branch -d <branch>` (safe delete, only succeeds if fully merged).
+8. **Confirm sync** — `git fetch origin && git log --oneline origin/main -1` matches local `main`.
+
+For a trivial one-liner the user asks you to commit directly, skip the ceremony and commit on `main`.
+
 ## Environment notes
 
 `envsetup.ps1` (in `core/`) points package mirrors at Tsinghua/HF-mirror (Rustup, Hugging Face) - these are region-specific (China) defaults; don't "fix" them to upstream URLs without reason.

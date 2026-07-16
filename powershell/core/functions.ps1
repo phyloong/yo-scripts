@@ -499,3 +499,35 @@ function X.SetProxy {
         }
     }
 }
+
+<#
+.SYNOPSIS
+    Unset HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment variables for the current terminal session.
+
+.DESCRIPTION
+    Removes the proxy-related environment variables from the current PowerShell session
+    and reports which ones were actually set. This is the dedicated counterpart to X.SetProxy
+    for clearing the shell's proxy environment: unlike X.SetProxy -ProxyServer "" -NoProxy "",
+    it does not consult system proxy settings - it simply removes whichever of the three
+    variables are currently set.
+
+.EXAMPLE
+    X.UnsetProxy
+    Clears the proxy environment variables in the current shell.
+#>
+function X.UnsetProxy {
+    $cleared = @()
+    foreach ($name in 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY') {
+        if (Test-Path "Env:$name") {
+            Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
+            $cleared += $name
+        }
+    }
+    if ($cleared.Count -gt 0) {
+        foreach ($name in $cleared) {
+            Write-Host ":) Removed $name" -ForegroundColor Green
+        }
+    } else {
+        Write-Host ":( No proxy environment variables were set." -ForegroundColor Yellow
+    }
+}

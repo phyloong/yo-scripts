@@ -34,6 +34,7 @@ Add a new always-loaded script by dropping it into `powershell/core/`; drop mach
 ## Conventions
 
 - **`X.` namespace:** all public functions are prefixed with `X.` (e.g. `X.WinIn`, `X.SleepTimeout`).
+- **Language consistency in comments:** files are written in English; keep comment-block code examples (e.g. the `<repo-path>` placeholder in `Microsoft.PowerShell_profile.ps1`) in English too. The README is bilingual and uses `<仓库路径>` / `<repo-path>` per language, but that's a docs convention, not a license to mix languages inside a single file.
 - **Private/helper encapsulation:** Prefer local ScriptBlocks (`$helper = { ... }`) defined inside the public function over module-level `X._Name_` functions. ScriptBlocks are truly invisible to `Get-Command`, tab-completion, and direct invocation — PowerShell's native scope isolation. Call with `& $helper $arg` (call operator). The `X._Name_` naming convention is retained only for helpers shared across multiple public functions (e.g. `X._InvokeWinget_` is shared by `X.WinIn`/`X.WinUp`/`X.WinRm`); new single-consumer helpers must use the ScriptBlock pattern. Key rules:
   - Define all `$helper = { ... }` at the top of the function body, before main logic.
   - Call with `& $helper $arg1 $arg2` — `$helper $arg` alone is treated as a string.
@@ -54,13 +55,15 @@ Recent commits follow Conventional Commits scoped to `powershell` (e.g. `feat(po
 
 **Do not start this workflow (branch/commit/merge/push) unless the user has explicitly told you to.** Recording or describing the flow here does not authorize executing it on its own. Wait for an explicit user instruction before running any git operation that lands changes.
 
+**BCMP** (Branch → Commit → Merge → Push) is a mnemonic for the four "loud" steps of this workflow. When the user says "start BCMP" or "do BCMP", they mean executing the **entire** 8-step flow below — not just the four steps those letters name. The remaining steps (verify, return to main, delete branch, confirm sync) are the quiet bookkeeping around the merge and are always part of BCMP.
+
 Land changes on `main` via a temp branch **only when the work was done directly on `main`** (i.e. the working tree already has uncommitted changes on `main` and you need to isolate them). If you are already on a feature/topic branch, skip the temp-branch step and commit there directly.
 
 Flow (the temp-branch steps are conditional, as above):
 
 1. **Verify first** — never commit unverified work. For PowerShell, parse-then-smoke: syntax-check with `[System.Management.Automation.Language.Parser]::ParseFile`, then dot-source and check functions are visible / script-level helpers stay hidden / parsing behavior is unchanged. (On a 5.1-only machine use `powershell.exe -NoProfile -Command ...`; `AGENTS.md` examples use `pwsh`.)
 2. **(Conditional) branch off `main`** — `git checkout -b <type>/<scope>` (e.g. `fix/code-review-cleanup`). Skip if already on a branch.
-3. **Commit in logical groups** following Conventional Commits scoped to `powershell`. Stage with explicit file paths (`git add <file>...`), **not** `git add -A`/`-A` — there are untracked/ignored local files (e.g. `.claude/`) that must never be committed.
+3. **Commit in logical groups** following Conventional Commits scoped to `powershell`. **When the change set is small (a handful of related files in a single session), prefer a single commit on the temp branch** before the merge — don't pre-split a small change just to mirror the file count. Splitting per-file or per-concern is for larger change sets where each unit stands on its own. Stage with explicit file paths (`git add <file>...`), **not** `git add -A`/`-A` — there are untracked/ignored local files (e.g. `.claude/`) that must never be committed.
 4. **Return to `main`** — `git checkout main`.
 5. **Merge with history** — `git merge --no-ff <branch> -m "Merge branch '<branch>' into main"`. `--no-ff` + an explicit message keeps the per-branch merge visible (auditable, bisectable) and matches the existing log style.
 6. **Push** — `git push origin main`. If push fails (e.g. authentication error), suggest the user run `! git push origin main` manually so they can enter credentials in their terminal.

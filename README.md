@@ -1,5 +1,7 @@
 # yo-scripts
 
+中文 | [English](README.en.md)
+
 PowerShell 个人配置脚本集合。
 
 ## 项目简介
@@ -18,10 +20,10 @@ yo-scripts 是一个用于个性化 PowerShell 环境的脚本集合，包含常
 
 ### 方式一：一行加载（推荐）
 
-克隆仓库后，在你的 PowerShell 配置文件 `$PROFILE` 中加一行即可（运行 `echo $PROFILE` 查看其路径，不存在则先创建）：
+克隆仓库后，在你的 PowerShell 配置文件 `$PROFILE` 中加一行即可（运行 `echo $PROFILE` 查看其路径，不存在则先创建；把 `<仓库路径>` 替换为仓库的绝对路径）：
 
 ```powershell
-. "C:\path\to\yo-scripts\powershell\Microsoft.PowerShell_profile.ps1"
+. "<仓库路径>\powershell\Microsoft.PowerShell_profile.ps1"
 ```
 
 该入口会自动加载仓库 `core/` 子目录下的核心脚本；并从 `$PROFILE` 所在目录加载 `.completions/`、`.profiles/` 子目录中的脚本（机器本地的补全与片段）。仓库可放在任意位置，无需把仓库脚本复制到 `$PROFILE` 所在目录。
@@ -29,6 +31,7 @@ yo-scripts 是一个用于个性化 PowerShell 环境的脚本集合，包含常
 ### 方式二：手动加载单个脚本
 
 ```powershell
+cd <仓库路径>
 . .\powershell\core\envsetup.ps1
 . .\powershell\core\aliases.ps1
 . .\powershell\core\functions.ps1

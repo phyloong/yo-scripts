@@ -258,7 +258,10 @@ function X.WinSe {
 
     # $Ptn is a search query (not an ID), so it is passed positionally rather than via --id,
     # matching the non-dotted branch of the other X.Win* wrappers.
-    & $script:_InvokeWinget_ "search" @($Ptn, "--accept-package-agreements", "--accept-source-agreements")
+    # NOTE: `winget search` does NOT accept --accept-package-agreements / --accept-source-agreements
+    # (those are for install/upgrade/uninstall); passing them makes winget fail with a non-zero exit
+    # code, which the helper would then misreport as a sudo-retry situation.
+    & $script:_InvokeWinget_ "search" @($Ptn)
 }
 
 function X.SwitchIm {

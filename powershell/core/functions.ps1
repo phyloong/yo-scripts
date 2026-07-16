@@ -1,0 +1,517 @@
+function X.SleepTimeout {
+    param (
+        [Parameter(Mandatory = $true, ParameterSetName = 'Hours')]
+        [Parameter(Mandatory = $true, ParameterSetName = 'Minutes')]
+        [Parameter(Mandatory = $true, ParameterSetName = 'Seconds')]
+        [switch]$Set,
+        [Parameter(Mandatory = $true, ParameterSetName = 'Hours')]
+        [int]$Hours,
+        [Parameter(Mandatory = $true, ParameterSetName = 'Minutes')]
+        [int]$Minutes,
+        [Parameter(Mandatory = $true, ParameterSetName = 'Seconds')]
+        [int]$Seconds,
+        [Parameter(Mandatory = $true, ParameterSetName = 'Show')]
+        [switch]$Show
+    )
+    $output = powercfg /GETACTIVESCHEME
+    if ($output -match '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}') {
+        $guid = $Matches[0]
+    } else {
+        Write-Error ":( Failed to get active scheme GUID"
+        return
+    }
+    switch ($PSCmdlet.ParameterSetName) {
+        'Hours' { $timeout = $Hours * 60 * 60 }
+        'Minutes' { $timeout = $Minutes * 60 }
+        'Seconds' { $timeout = $Seconds }
+        'Show' {
+            powercfg /QUERY $guid SUB_SLEEP STANDBYIDLE
+            return
+        }
+        Default {
+            Write-Error ":( Please use -Set and specify -Hours, -Minutes, or -Seconds"
+            return
+        }
+    }
+    if ((Get-CimInstance -Class Win32_Battery).BatteryStatus -eq 1) {
+        powercfg /SETDCVALUEINDEX $guid SUB_SLEEP STANDBYIDLE $timeout
+        Write-Host ":) Set DC sleep timeout to $timeout seconds"
+    } else {
+        powercfg /SETACVALUEINDEX $guid SUB_SLEEP STANDBYIDLE $timeout
+        Write-Host ":) Set AC sleep timeout to $timeout seconds"
+    }
+}
+
+function X.CreateFolderAndShortcut {
+    param (
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+    if (!(Test-Path $Path)) {
+        New-Item -Path $Path -ItemType Directory
+        Write-Host ":) Created folder: $Path"
+    } else {
+        Write-Host ":( Folder already exists: $Path"
+    }
+    $desktopPath = [Environment]::GetFolderPath("Desktop")
+    $shortcutPath = Join-Path $desktopPath "$(Split-Path $Path -Leaf).lnk"
+    if (!(Test-Path $shortcutPath)) {
+        $WScriptShell = New-Object -ComObject WScript.Shell
+        $shortcut = $WScriptShell.CreateShortcut($shortcutPath)
+        $shortcut.TargetPath = $Path
+        $shortcut.Save()
+        Write-Host ":) Created shortcut: $shortcutPath"
+    } else {
+        Write-Host ":( Shortcut already exists: $shortcutPath"
+    }
+}
+
+function X.GetTarget {
+    param (
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+    $WScriptShell = New-Object -ComObject WScript.Shell
+    $shortcut = $WScriptShell.CreateShortcut($Path)
+    Write-Host $shortcut.TargetPath
+}
+
+# Shared winget helper as a script-level ScriptBlock (not a function).
+# Invisible to Get-Command and tab-completion, but reusable by all three X.Win* wrappers.
+$script:_InvokeWinget_ = {
+    param (
+        [string]$Subcommand,
+        [string[]]$ArgsArray
+    )
+
+    winget $Subcommand @ArgsArray
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+        # Reconstruct the exact winget command line so the user can re-run it manually with elevation.
+        # This is the raw `winget <subcommand> <args>` the function just executed (not the X.Win* wrapper).
+        $parts = @('winget', $Subcommand)
+        foreach ($a in $ArgsArray) {
+            $parts += if ($a -match '\s') { "`"$a`"" } else { $a }
+        }
+        $cmdLine = $parts -join ' '
+        if (Get-Command sudo -ErrorAction SilentlyContinue) {
+            Write-Host -ForegroundColor Yellow ">>> winget failed with exit code $exitCode. To retry with elevation, run:"
+            Write-Host -ForegroundColor Cyan "    sudo $cmdLine"
+        } else {
+            Write-Host -ForegroundColor Yellow ">>> winget failed with exit code $exitCode. To retry with elevation, run this in an elevated terminal:"
+            Write-Host -ForegroundColor Cyan "    $cmdLine"
+        }
+    }
+}
+
+<#
+.SYNOPSIS
+    Accept a list of app IDs to update them via winget.
+
+.PARAMETER Apps
+    A list of app IDs.
+#>
+function X.WinUp {
+    param (
+        [string[]]$Apps
+    )
+
+    if ($Apps.Count -eq 0) {
+        & $script:_InvokeWinget_ "upgrade" @()
+        return
+    }
+
+    foreach ($app in $Apps) {
+        Write-Host -ForegroundColor Green ">>> Upgrading $app ..."
+        if ($app.Contains(".")) {
+            & $script:_InvokeWinget_ "upgrade" @("--id", $app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
+        } else {
+            & $script:_InvokeWinget_ "upgrade" @($app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
+        }
+    }
+}
+
+<#
+.SYNOPSIS
+    Accept a list of app IDs to install them via winget.
+
+.PARAMETER Apps
+    A list of app IDs.
+
+.PARAMETER Location
+    A base folder path. When specified, winget installs the app to Location\AppName using the -l option.
+#>
+function X.WinIn {
+    param (
+        [string[]]$Apps,
+        [string]$Location = "C:\APPs"
+    )
+
+    if ($Apps.Count -eq 0) {
+        Write-Host -ForegroundColor Red "Empty array. Exiting..."
+        return
+    }
+
+    foreach ($app in $Apps) {
+        $wingetArgs = @("--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
+        if ($app.Contains(".")) {
+            if ($Location -and !(Test-Path $Location)) {
+                Write-Host -ForegroundColor Yellow "Warning: Location '$Location' does not exist, creating it..."
+                New-Item -Path $Location -ItemType Directory -Force | Out-Null
+            }
+            $parts = $app.Split(".", 2)
+            $dir = Join-Path $Location $parts[1]
+            $dir = [System.IO.Path]::GetFullPath($dir)
+            Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
+            $wingetArgs += @("-l", "$dir", "--id", "$app")
+        } else {
+            if ($Location) {
+                Write-Host -ForegroundColor Yellow "Warning: -Location is ignored for '$app' (no dotted ID). Installing to default location."
+            }
+            Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
+            $wingetArgs += @("$app")
+        }
+        & $script:_InvokeWinget_ "install" $wingetArgs
+    }
+}
+
+<#
+.SYNOPSIS
+    Accept a list of app IDs to uninstall them via winget.
+
+.PARAMETER Apps
+    A list of app IDs.
+#>
+function X.WinRm {
+    param (
+        [string[]]$Apps
+    )
+
+    if ($Apps.Count -eq 0) {
+        Write-Host -ForegroundColor Red "Empty array."
+        return
+    }
+
+    foreach ($app in $Apps) {
+        Write-Host -ForegroundColor Green ">>> Uninstalling $app ..."
+        if ($app.Contains(".")) {
+            & $script:_InvokeWinget_ "uninstall" @("--id", $app)
+        } else {
+            & $script:_InvokeWinget_ "uninstall" @($app)
+        }
+    }
+}
+
+<#
+.SYNOPSIS
+    Accept a pattern string and use it to find packages via winget.
+
+.PARAMETER Apps
+    A pattern string.
+#>
+function X.WinSe {
+    param (
+        [Parameter(Mandatory)]
+        [string]$Ptn
+    )
+
+    winget search $Ptn --accept-package-agreements --accept-source-agreements
+}
+
+function X.SwitchIm {
+    $main_key = "HKCU:\SOFTWARE\Microsoft\InputMethod\Settings\CHS"
+    $key_name = "Enable Double Pinyin"
+    $current = 0
+    $item = Get-ItemProperty -Path $main_key -ErrorAction SilentlyContinue
+    if ($null -ne $item -and $null -ne $item.$key_name) {
+        $current = [int]$item.$key_name
+    }
+    if (-not (Test-Path $main_key)) {
+        New-Item -Path $main_key -Force | Out-Null
+    }
+    if ($current -eq 1) {
+        New-ItemProperty -Path $main_key -Name $key_name -Value 0 -PropertyType DWord -Force | Out-Null
+        Write-Host -ForegroundColor Green "Switched to Full Pinyin"
+    } else {
+        New-ItemProperty -Path $main_key -Name $key_name -Value 1 -PropertyType DWord -Force | Out-Null
+        Write-Host -ForegroundColor Green "Switched to Double Pinyin"
+    }
+}
+
+<#
+.SYNOPSIS
+    Register the Xiaohe (小鹤) double pinyin scheme for Microsoft Pinyin if not already present.
+
+.DESCRIPTION
+    User-defined double pinyin schemes live under
+    HKCU:\SOFTWARE\Microsoft\InputMethod\Settings\CHS as values named
+    UserDefinedDoublePinyinScheme<N>, each formatted as: <Name>*<ver>*<sep>*<layout-data>.
+    This function checks whether the Xiaohe layout is already registered by matching the
+    scheme's layout content (the segment after the name) - NOT by name - so a Xiaohe scheme
+    registered under any name is detected. If found, it reports the registered name.
+    Otherwise it registers the layout as a new scheme named "XiaoHe".
+#>
+function X.RegisterXiaoHe {
+    $key = "HKCU:\SOFTWARE\Microsoft\InputMethod\Settings\CHS"
+    # Xiaohe double-pinyin layout (name-independent content; the segment after the scheme name).
+    $xiaoheLayout = '2*^*iuvdjhcwfg^xmlnpbksqszxkrltvyovt'
+
+    if (-not (Test-Path $key)) {
+        New-Item -Path $key -Force | Out-Null
+    }
+
+    $item = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+    $indices = @()
+    $existingName = $null
+    if ($null -ne $item) {
+        foreach ($prop in $item.PSObject.Properties) {
+            if ($prop.Name -match '^UserDefinedDoublePinyinScheme(\d+)$') {
+                $indices += [int]$Matches[1]
+                if ($null -eq $existingName) {
+                    $val = [string]$prop.Value
+                    $star = $val.IndexOf('*')
+                    $content = if ($star -ge 0) { $val.Substring($star + 1) } else { '' }
+                    if ($content -eq $xiaoheLayout) {
+                        $existingName = if ($star -ge 0) { $val.Substring(0, $star) } else { $val }
+                    }
+                }
+            }
+        }
+    }
+
+    if ($null -ne $existingName) {
+        Write-Host -ForegroundColor Green "Xiaohe double pinyin is already registered (name: $existingName)."
+        return
+    }
+
+    # Pick the first free index so scheme indices stay contiguous.
+    $n = 0
+    while ($indices -contains $n) { $n++ }
+    $valueName = "UserDefinedDoublePinyinScheme$n"
+    New-ItemProperty -Path $key -Name $valueName -Value ("XiaoHe*" + $xiaoheLayout) -PropertyType String -Force | Out-Null
+    Write-Host -ForegroundColor Green "Registered Xiaohe double pinyin as '$valueName' (name: XiaoHe)."
+}
+
+<#
+.SYNOPSIS
+    Read the current Windows system proxy configuration from the registry.
+
+.DESCRIPTION
+    Reads ProxyEnable, ProxyServer and ProxyOverride from
+    HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings.
+    Returns a hashtable with Enabled, HTTP, HTTPS and Override entries.
+    Bare "host:port" addresses (as stored in the registry) are normalized to complete URLs
+    ("http://host:port") so downstream consumers accept them.
+
+.OUTPUTS
+    System.Collections.Hashtable, or $null if the system proxy is disabled/misconfigured.
+
+.EXAMPLE
+    X.GetSystemProxy
+    Returns the current system proxy configuration.
+#>
+function X.GetSystemProxy {
+    # Private helpers live in this function's scope only: they are invisible to
+    # Get-Command, do not appear in tab-completion, and cannot be invoked by the
+    # user. This is PowerShell's native scoping mechanism for true encapsulation.
+
+    # Ensures an address is a complete URL with a scheme, so proxy consumers accept it.
+    $ensureScheme = {
+        param([string]$Address)
+        if ([string]::IsNullOrWhiteSpace($Address)) { return $Address }
+        if ($Address -match '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { return $Address }
+        return "http://$Address"
+    }
+
+    # Parses "http=...;https=..." or a single address into an @(http, https) array.
+    $resolveProxy = {
+        param([string]$ProxyString)
+        $http = $null
+        $https = $null
+
+        if ($ProxyString -match '=') {
+            # Format: http=addr1;https=addr2
+            $parts = $ProxyString -split ';'
+            foreach ($part in $parts) {
+                if ($part -match '^(?<proto>http|https)=(?<addr>.+)$') {
+                    $proto = $Matches['proto']
+                    $addr = $Matches['addr']
+                    if ($proto -eq 'http') { $http = $addr }
+                    if ($proto -eq 'https') { $https = $addr }
+                }
+            }
+            # Fallback: if only one protocol is present, the other inherits it
+            if (-not $http -and $https) { $http = $https }
+            if (-not $https -and $http) { $https = $http }
+        } else {
+            # Single address, used for both http and https
+            $http = $ProxyString
+            $https = $ProxyString
+        }
+
+        if ($http) { $http = & $ensureScheme $http }
+        if ($https) { $https = & $ensureScheme $https }
+
+        return ,($http, $https)
+    }
+
+    $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    try {
+        $enable = (Get-ItemProperty -Path $regPath -Name "ProxyEnable" -ErrorAction Stop).ProxyEnable
+        if (-not $enable) { return $null }
+        $server = (Get-ItemProperty -Path $regPath -Name "ProxyServer" -ErrorAction SilentlyContinue).ProxyServer
+        if ([string]::IsNullOrEmpty($server)) { return $null }
+        $override = (Get-ItemProperty -Path $regPath -Name "ProxyOverride" -ErrorAction SilentlyContinue).ProxyOverride
+
+        $proxies = & $resolveProxy $server
+        $http = $proxies[0]
+        $https = $proxies[1]
+        if (-not $http -and -not $https) { return $null }
+
+        return @{ Enabled = $true; HTTP = $http; HTTPS = $https; Override = $override }
+    } catch {
+        Write-Host ":( Failed to read system proxy settings: $_" -ForegroundColor Yellow
+        return $null
+    }
+}
+
+<#
+.SYNOPSIS
+    Set HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment variables for the current terminal session.
+
+.DESCRIPTION
+    By default, reads the configuration from the Windows system proxy settings (Internet Options)
+    via X.GetSystemProxy. If -ProxyServer or -NoProxy is provided, the parameter values take precedence.
+    Supports parsing proxy strings in the "http=...;https=..." format or as a single address.
+    A bare "host:port" (as stored in the registry) is automatically prefixed with "http://"
+    so that proxy consumers (curl, requests, Node, etc.) accept the value as a complete URL.
+    The NO_PROXY separator is normalized to a standard comma (,).
+
+.PARAMETER ProxyServer
+    Optional. Manually specify the proxy server address.
+    Format 1: a single address (e.g. "proxy.company.com:8080"), used for both HTTP and HTTPS.
+    Format 2: protocol-specific (e.g. "http=http-proxy:8080;https=https-proxy:8443").
+    Pass an empty string ("") to clear all proxy environment variables (system settings ignored).
+
+.PARAMETER NoProxy
+    Optional. List of hosts that bypass the proxy (comma or semicolon separated; normalized to commas).
+    Pass an empty string ("") to clear NO_PROXY.
+
+.EXAMPLE
+    X.SetProxy
+    Use the current system proxy settings.
+
+.EXAMPLE
+    X.SetProxy -ProxyServer "http=192.168.1.100:8080;https=192.168.1.100:8443"
+    Use a custom proxy; NO_PROXY is read from the system (if any).
+
+.EXAMPLE
+    X.SetProxy -ProxyServer "proxy.mycorp.com:3128" -NoProxy "localhost,*.local,10.0.0.*"
+    Fully custom proxy and bypass list.
+
+.EXAMPLE
+    X.SetProxy -ProxyServer "" -NoProxy ""
+    Clear all proxy environment variables, ignoring system settings.
+#>
+function X.SetProxy {
+    param (
+        [string]$ProxyServer,
+        [string]$NoProxy
+    )
+
+    # Private helper: parses "http=...;https=..." or a single address into an @(http, https) array,
+    # normalizing bare host:port to a complete URL. Local to this function only.
+    $ensureScheme = {
+        param([string]$Address)
+        if ([string]::IsNullOrWhiteSpace($Address)) { return $Address }
+        if ($Address -match '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { return $Address }
+        return "http://$Address"
+    }
+    $resolveProxy = {
+        param([string]$ProxyString)
+        $http = $null
+        $https = $null
+        if ($ProxyString -match '=') {
+            $parts = $ProxyString -split ';'
+            foreach ($part in $parts) {
+                if ($part -match '^(?<proto>http|https)=(?<addr>.+)$') {
+                    $proto = $Matches['proto']
+                    $addr = $Matches['addr']
+                    if ($proto -eq 'http') { $http = $addr }
+                    if ($proto -eq 'https') { $https = $addr }
+                }
+            }
+            if (-not $http -and $https) { $http = $https }
+            if (-not $https -and $http) { $https = $http }
+        } else {
+            $http = $ProxyString
+            $https = $ProxyString
+        }
+        if ($http) { $http = & $ensureScheme $http }
+        if ($https) { $https = & $ensureScheme $https }
+        return ,($http, $https)
+    }
+
+    # ----- 1. Resolve HTTP_PROXY and HTTPS_PROXY -----
+    $useCustomProxy = $PSBoundParameters.ContainsKey('ProxyServer')
+    $httpProxy = $null
+    $httpsProxy = $null
+
+    if ($useCustomProxy) {
+        if ([string]::IsNullOrEmpty($ProxyServer)) {
+            Write-Host ":( User requested clearing proxy, removing HTTP_PROXY and HTTPS_PROXY." -ForegroundColor Yellow
+            Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
+            Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+        } else {
+            $proxies = & $resolveProxy $ProxyServer
+            $httpProxy = $proxies[0]
+            $httpsProxy = $proxies[1]
+            if (-not $httpProxy -and -not $httpsProxy) {
+                Write-Host ":( Unable to parse -ProxyServer value: '$ProxyServer'; no proxy variables set." -ForegroundColor Yellow
+                Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
+                Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+            }
+        }
+    } else {
+        $sysProxy = X.GetSystemProxy
+        if ($sysProxy -and $sysProxy.Enabled) {
+            $httpProxy = $sysProxy.HTTP
+            $httpsProxy = $sysProxy.HTTPS
+        } else {
+            Write-Host ":( System proxy is not enabled or not configured; clearing proxy variables." -ForegroundColor Yellow
+            Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
+            Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($httpProxy) {
+        $env:HTTP_PROXY = $httpProxy
+        Write-Host ":) Set HTTP_PROXY = $httpProxy" -ForegroundColor Green
+    }
+    if ($httpsProxy) {
+        $env:HTTPS_PROXY = $httpsProxy
+        Write-Host ":) Set HTTPS_PROXY = $httpsProxy" -ForegroundColor Green
+    }
+
+    # ----- 2. Resolve NO_PROXY -----
+    $useCustomNoProxy = $PSBoundParameters.ContainsKey('NoProxy')
+    if ($useCustomNoProxy) {
+        if ([string]::IsNullOrEmpty($NoProxy)) {
+            Write-Host ":( User requested clearing NO_PROXY." -ForegroundColor Yellow
+            Remove-Item -Path Env:NO_PROXY -ErrorAction SilentlyContinue
+        } else {
+            $noProxyFormatted = $NoProxy -replace ';', ',' -replace '\s+', ''
+            $env:NO_PROXY = $noProxyFormatted
+            Write-Host ":) Set NO_PROXY = $noProxyFormatted" -ForegroundColor Green
+        }
+    } else {
+        $sysProxy = X.GetSystemProxy
+        if ($sysProxy -and $sysProxy.Enabled -and $sysProxy.Override) {
+            $noProxyFormatted = $sysProxy.Override -replace ';', ',' -replace '\s+', ''
+            $env:NO_PROXY = $noProxyFormatted
+            Write-Host ":) Set NO_PROXY = $noProxyFormatted (from system)" -ForegroundColor Green
+        } else {
+            Remove-Item -Path Env:NO_PROXY -ErrorAction SilentlyContinue
+        }
+    }
+}

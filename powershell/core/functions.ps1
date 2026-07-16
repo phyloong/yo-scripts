@@ -76,7 +76,9 @@ function X.GetTarget {
     Write-Host $shortcut.TargetPath
 }
 
-function X._InvokeWinget_ {
+# Shared winget helper as a script-level ScriptBlock (not a function).
+# Invisible to Get-Command and tab-completion, but reusable by all three X.Win* wrappers.
+$script:_InvokeWinget_ = {
     param (
         [string]$Subcommand,
         [string[]]$ArgsArray
@@ -115,16 +117,16 @@ function X.WinUp {
     )
 
     if ($Apps.Count -eq 0) {
-        X._InvokeWinget_ "upgrade" @()
+        & $script:_InvokeWinget_ "upgrade" @()
         return
     }
 
     foreach ($app in $Apps) {
         Write-Host -ForegroundColor Green ">>> Upgrading $app ..."
         if ($app.Contains(".")) {
-            X._InvokeWinget_ "upgrade" @("--id", $app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
+            & $script:_InvokeWinget_ "upgrade" @("--id", $app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
         } else {
-            X._InvokeWinget_ "upgrade" @($app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
+            & $script:_InvokeWinget_ "upgrade" @($app, "--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
         }
     }
 }
@@ -169,7 +171,7 @@ function X.WinIn {
             Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
             $wingetArgs += @("$app")
         }
-        X._InvokeWinget_ "install" $wingetArgs
+        & $script:_InvokeWinget_ "install" $wingetArgs
     }
 }
 
@@ -193,9 +195,9 @@ function X.WinRm {
     foreach ($app in $Apps) {
         Write-Host -ForegroundColor Green ">>> Uninstalling $app ..."
         if ($app.Contains(".")) {
-            X._InvokeWinget_ "uninstall" @("--id", $app)
+            & $script:_InvokeWinget_ "uninstall" @("--id", $app)
         } else {
-            X._InvokeWinget_ "uninstall" @($app)
+            & $script:_InvokeWinget_ "uninstall" @($app)
         }
     }
 }
@@ -288,4 +290,228 @@ function X.RegisterXiaoHe {
     $valueName = "UserDefinedDoublePinyinScheme$n"
     New-ItemProperty -Path $key -Name $valueName -Value ("XiaoHe*" + $xiaoheLayout) -PropertyType String -Force | Out-Null
     Write-Host -ForegroundColor Green "Registered Xiaohe double pinyin as '$valueName' (name: XiaoHe)."
+}
+
+<#
+.SYNOPSIS
+    Read the current Windows system proxy configuration from the registry.
+
+.DESCRIPTION
+    Reads ProxyEnable, ProxyServer and ProxyOverride from
+    HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings.
+    Returns a hashtable with Enabled, HTTP, HTTPS and Override entries.
+    Bare "host:port" addresses (as stored in the registry) are normalized to complete URLs
+    ("http://host:port") so downstream consumers accept them.
+
+.OUTPUTS
+    System.Collections.Hashtable, or $null if the system proxy is disabled/misconfigured.
+
+.EXAMPLE
+    X.GetSystemProxy
+    Returns the current system proxy configuration.
+#>
+function X.GetSystemProxy {
+    # Private helpers live in this function's scope only: they are invisible to
+    # Get-Command, do not appear in tab-completion, and cannot be invoked by the
+    # user. This is PowerShell's native scoping mechanism for true encapsulation.
+
+    # Ensures an address is a complete URL with a scheme, so proxy consumers accept it.
+    $ensureScheme = {
+        param([string]$Address)
+        if ([string]::IsNullOrWhiteSpace($Address)) { return $Address }
+        if ($Address -match '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { return $Address }
+        return "http://$Address"
+    }
+
+    # Parses "http=...;https=..." or a single address into an @(http, https) array.
+    $resolveProxy = {
+        param([string]$ProxyString)
+        $http = $null
+        $https = $null
+
+        if ($ProxyString -match '=') {
+            # Format: http=addr1;https=addr2
+            $parts = $ProxyString -split ';'
+            foreach ($part in $parts) {
+                if ($part -match '^(?<proto>http|https)=(?<addr>.+)$') {
+                    $proto = $Matches['proto']
+                    $addr = $Matches['addr']
+                    if ($proto -eq 'http') { $http = $addr }
+                    if ($proto -eq 'https') { $https = $addr }
+                }
+            }
+            # Fallback: if only one protocol is present, the other inherits it
+            if (-not $http -and $https) { $http = $https }
+            if (-not $https -and $http) { $https = $http }
+        } else {
+            # Single address, used for both http and https
+            $http = $ProxyString
+            $https = $ProxyString
+        }
+
+        if ($http) { $http = & $ensureScheme $http }
+        if ($https) { $https = & $ensureScheme $https }
+
+        return ,($http, $https)
+    }
+
+    $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    try {
+        $enable = (Get-ItemProperty -Path $regPath -Name "ProxyEnable" -ErrorAction Stop).ProxyEnable
+        if (-not $enable) { return $null }
+        $server = (Get-ItemProperty -Path $regPath -Name "ProxyServer" -ErrorAction SilentlyContinue).ProxyServer
+        if ([string]::IsNullOrEmpty($server)) { return $null }
+        $override = (Get-ItemProperty -Path $regPath -Name "ProxyOverride" -ErrorAction SilentlyContinue).ProxyOverride
+
+        $proxies = & $resolveProxy $server
+        $http = $proxies[0]
+        $https = $proxies[1]
+        if (-not $http -and -not $https) { return $null }
+
+        return @{ Enabled = $true; HTTP = $http; HTTPS = $https; Override = $override }
+    } catch {
+        Write-Host ":( Failed to read system proxy settings: $_" -ForegroundColor Yellow
+        return $null
+    }
+}
+
+<#
+.SYNOPSIS
+    Set HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment variables for the current terminal session.
+
+.DESCRIPTION
+    By default, reads the configuration from the Windows system proxy settings (Internet Options)
+    via X.GetSystemProxy. If -ProxyServer or -NoProxy is provided, the parameter values take precedence.
+    Supports parsing proxy strings in the "http=...;https=..." format or as a single address.
+    A bare "host:port" (as stored in the registry) is automatically prefixed with "http://"
+    so that proxy consumers (curl, requests, Node, etc.) accept the value as a complete URL.
+    The NO_PROXY separator is normalized to a standard comma (,).
+
+.PARAMETER ProxyServer
+    Optional. Manually specify the proxy server address.
+    Format 1: a single address (e.g. "proxy.company.com:8080"), used for both HTTP and HTTPS.
+    Format 2: protocol-specific (e.g. "http=http-proxy:8080;https=https-proxy:8443").
+    Pass an empty string ("") to clear all proxy environment variables (system settings ignored).
+
+.PARAMETER NoProxy
+    Optional. List of hosts that bypass the proxy (comma or semicolon separated; normalized to commas).
+    Pass an empty string ("") to clear NO_PROXY.
+
+.EXAMPLE
+    X.SetProxy
+    Use the current system proxy settings.
+
+.EXAMPLE
+    X.SetProxy -ProxyServer "http=192.168.1.100:8080;https=192.168.1.100:8443"
+    Use a custom proxy; NO_PROXY is read from the system (if any).
+
+.EXAMPLE
+    X.SetProxy -ProxyServer "proxy.mycorp.com:3128" -NoProxy "localhost,*.local,10.0.0.*"
+    Fully custom proxy and bypass list.
+
+.EXAMPLE
+    X.SetProxy -ProxyServer "" -NoProxy ""
+    Clear all proxy environment variables, ignoring system settings.
+#>
+function X.SetProxy {
+    param (
+        [string]$ProxyServer,
+        [string]$NoProxy
+    )
+
+    # Private helper: parses "http=...;https=..." or a single address into an @(http, https) array,
+    # normalizing bare host:port to a complete URL. Local to this function only.
+    $ensureScheme = {
+        param([string]$Address)
+        if ([string]::IsNullOrWhiteSpace($Address)) { return $Address }
+        if ($Address -match '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { return $Address }
+        return "http://$Address"
+    }
+    $resolveProxy = {
+        param([string]$ProxyString)
+        $http = $null
+        $https = $null
+        if ($ProxyString -match '=') {
+            $parts = $ProxyString -split ';'
+            foreach ($part in $parts) {
+                if ($part -match '^(?<proto>http|https)=(?<addr>.+)$') {
+                    $proto = $Matches['proto']
+                    $addr = $Matches['addr']
+                    if ($proto -eq 'http') { $http = $addr }
+                    if ($proto -eq 'https') { $https = $addr }
+                }
+            }
+            if (-not $http -and $https) { $http = $https }
+            if (-not $https -and $http) { $https = $http }
+        } else {
+            $http = $ProxyString
+            $https = $ProxyString
+        }
+        if ($http) { $http = & $ensureScheme $http }
+        if ($https) { $https = & $ensureScheme $https }
+        return ,($http, $https)
+    }
+
+    # ----- 1. Resolve HTTP_PROXY and HTTPS_PROXY -----
+    $useCustomProxy = $PSBoundParameters.ContainsKey('ProxyServer')
+    $httpProxy = $null
+    $httpsProxy = $null
+
+    if ($useCustomProxy) {
+        if ([string]::IsNullOrEmpty($ProxyServer)) {
+            Write-Host ":( User requested clearing proxy, removing HTTP_PROXY and HTTPS_PROXY." -ForegroundColor Yellow
+            Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
+            Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+        } else {
+            $proxies = & $resolveProxy $ProxyServer
+            $httpProxy = $proxies[0]
+            $httpsProxy = $proxies[1]
+            if (-not $httpProxy -and -not $httpsProxy) {
+                Write-Host ":( Unable to parse -ProxyServer value: '$ProxyServer'; no proxy variables set." -ForegroundColor Yellow
+                Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
+                Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+            }
+        }
+    } else {
+        $sysProxy = X.GetSystemProxy
+        if ($sysProxy -and $sysProxy.Enabled) {
+            $httpProxy = $sysProxy.HTTP
+            $httpsProxy = $sysProxy.HTTPS
+        } else {
+            Write-Host ":( System proxy is not enabled or not configured; clearing proxy variables." -ForegroundColor Yellow
+            Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
+            Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($httpProxy) {
+        $env:HTTP_PROXY = $httpProxy
+        Write-Host ":) Set HTTP_PROXY = $httpProxy" -ForegroundColor Green
+    }
+    if ($httpsProxy) {
+        $env:HTTPS_PROXY = $httpsProxy
+        Write-Host ":) Set HTTPS_PROXY = $httpsProxy" -ForegroundColor Green
+    }
+
+    # ----- 2. Resolve NO_PROXY -----
+    $useCustomNoProxy = $PSBoundParameters.ContainsKey('NoProxy')
+    if ($useCustomNoProxy) {
+        if ([string]::IsNullOrEmpty($NoProxy)) {
+            Write-Host ":( User requested clearing NO_PROXY." -ForegroundColor Yellow
+            Remove-Item -Path Env:NO_PROXY -ErrorAction SilentlyContinue
+        } else {
+            $noProxyFormatted = $NoProxy -replace ';', ',' -replace '\s+', ''
+            $env:NO_PROXY = $noProxyFormatted
+            Write-Host ":) Set NO_PROXY = $noProxyFormatted" -ForegroundColor Green
+        }
+    } else {
+        $sysProxy = X.GetSystemProxy
+        if ($sysProxy -and $sysProxy.Enabled -and $sysProxy.Override) {
+            $noProxyFormatted = $sysProxy.Override -replace ';', ',' -replace '\s+', ''
+            $env:NO_PROXY = $noProxyFormatted
+            Write-Host ":) Set NO_PROXY = $noProxyFormatted (from system)" -ForegroundColor Green
+        } else {
+            Remove-Item -Path Env:NO_PROXY -ErrorAction SilentlyContinue
+        }
+    }
 }

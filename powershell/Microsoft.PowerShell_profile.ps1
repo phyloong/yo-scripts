@@ -3,7 +3,7 @@
 # Enable on any machine by adding this ONE line to your $PROFILE
 # (run `echo $PROFILE` to see its path; create the file if it does not exist):
 #
-#     . "C:\path\to\yo-scripts\powershell\Microsoft.PowerShell_profile.ps1"
+#     . "<repo-path>\powershell\Microsoft.PowerShell_profile.ps1"
 #
 # Core scripts load relative to this file via $PSScriptRoot (the repo), so the repo
 # can live anywhere. Machine-local extras (.completions / .profiles) load from next

@@ -8,27 +8,30 @@ yo-scripts is a set of scripts designed to personalize your PowerShell environme
 
 ## Contents
 
-- **Microsoft.PowerShell_profile.ps1** - PowerShell startup configuration
-- **aliases.ps1** - Custom command aliases
-- **envsetup.ps1** - Environment variable setup
-- **functions.ps1** - Custom PowerShell functions
+- **Microsoft.PowerShell_profile.ps1** - Entry point (PSReadLine setup + loads the other scripts)
+- **core/** - Subfolder of core scripts, auto-loaded by the entry point as `*.ps1`:
+  - **aliases.ps1** - Custom command aliases
+  - **envsetup.ps1** - Environment variable setup
+  - **functions.ps1** - Custom PowerShell functions
 
 ## Usage
 
-Copy the script files to the PowerShell configuration directory to use them.
+### Option 1: One-line source (recommended)
+
+After cloning the repo, add a single line to your PowerShell profile `$PROFILE` (run `echo $PROFILE` to see its path; create the file if it does not exist):
 
 ```powershell
-# Copy to the user's PowerShell configuration directory
-# PowerShell 5: $HOME\Documents\WindowsPowerShell\
-# PowerShell 7: $HOME\Documents\PowerShell\
+. "C:\path\to\yo-scripts\powershell\Microsoft.PowerShell_profile.ps1"
 ```
 
-Alternatively, load the scripts directly in PowerShell:
+This entry point auto-loads the core scripts under the repo's `core/` subfolder, and loads machine-local scripts under `.completions/` and `.profiles/` from next to `$PROFILE` when present. The repo can live anywhere - no need to copy the repo's scripts into `$PROFILE`'s directory.
+
+### Option 2: Load individual scripts manually
 
 ```powershell
-. .\powershell\envsetup.ps1
-. .\powershell\aliases.ps1
-. .\powershell\functions.ps1
+. .\powershell\core\envsetup.ps1
+. .\powershell\core\aliases.ps1
+. .\powershell\core\functions.ps1
 ```
 
 ## License

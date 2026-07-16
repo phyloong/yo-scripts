@@ -82,29 +82,22 @@ function X._InvokeWinget_ {
         [string[]]$ArgsArray
     )
 
-    # 1. Try normal execution
     winget $Subcommand @ArgsArray
     $exitCode = $LASTEXITCODE
-
-    # 2. If failed and not an admin, try elevation
     if ($exitCode -ne 0) {
-        $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-        if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-            # Only elevate if the error is related to permissions:
-            # 0x80070005: Access Denied
-            # 0x800702e4: The requested operation requires elevation
-            if (@(0x80070005, 0x800702e4) -contains ($exitCode -band 0xFFFFFFFF)) {
-                Write-Host ">>> Operation failed due to insufficient permissions, attempting to elevate..." -ForegroundColor Cyan
-
-                # Prefer sudo (Windows 11)
-                if (Get-Command sudo -ErrorAction SilentlyContinue) {
-                    sudo winget $Subcommand @ArgsArray
-                } else {
-                    # Fallback to traditional new window elevation
-                    $argString = "$Subcommand " + ($ArgsArray | ForEach-Object { if ($_ -match ' ') { "`"$_`"" } else { $_ } } | Out-String).Trim()
-                    Start-Process powershell.exe -ArgumentList "-NoProfile", "-Command", "winget $argString; pause" -Verb RunAs -Wait
-                }
-            }
+        # Reconstruct the exact winget command line so the user can re-run it manually with elevation.
+        # This is the raw `winget <subcommand> <args>` the function just executed (not the X.Win* wrapper).
+        $parts = @('winget', $Subcommand)
+        foreach ($a in $ArgsArray) {
+            $parts += if ($a -match '\s') { "`"$a`"" } else { $a }
+        }
+        $cmdLine = $parts -join ' '
+        if (Get-Command sudo -ErrorAction SilentlyContinue) {
+            Write-Host -ForegroundColor Yellow ">>> winget failed with exit code $exitCode. To retry with elevation, run:"
+            Write-Host -ForegroundColor Cyan "    sudo $cmdLine"
+        } else {
+            Write-Host -ForegroundColor Yellow ">>> winget failed with exit code $exitCode. To retry with elevation, run this in an elevated terminal:"
+            Write-Host -ForegroundColor Cyan "    $cmdLine"
         }
     }
 }
@@ -118,10 +111,10 @@ function X._InvokeWinget_ {
 #>
 function X.WinUp {
     param (
-        [array]$Apps
+        [string[]]$Apps
     )
 
-    if ($Apps.Length -eq 0) {
+    if ($Apps.Count -eq 0) {
         X._InvokeWinget_ "upgrade" @()
         return
     }
@@ -170,6 +163,9 @@ function X.WinIn {
             Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
             $wingetArgs += @("-l", "$dir", "--id", "$app")
         } else {
+            if ($Location) {
+                Write-Host -ForegroundColor Yellow "Warning: -Location is ignored for '$app' (no dotted ID). Installing to default location."
+            }
             Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
             $wingetArgs += @("$app")
         }
@@ -186,10 +182,10 @@ function X.WinIn {
 #>
 function X.WinRm {
     param (
-        [array]$Apps
+        [string[]]$Apps
     )
 
-    if ($Apps.Length -eq 0) {
+    if ($Apps.Count -eq 0) {
         Write-Host -ForegroundColor Red "Empty array."
         return
     }
@@ -221,14 +217,75 @@ function X.WinSe {
 }
 
 function X.SwitchIm {
-    $main_key = "HKEY_CURRENT_USER\SOFTWARE\Microsoft\InputMethod\Settings\CHS"
+    $main_key = "HKCU:\SOFTWARE\Microsoft\InputMethod\Settings\CHS"
     $key_name = "Enable Double Pinyin"
-    REG QUERY $main_key /v $key_name | FINDSTR /i 0x1
-    if ($?) {
-        REG ADD $main_key /v $key_name /t REG_DWORD /d 0x0 /f
-        Write-Host -ForegroundColor Green Switched to Full Pinyin
-    } else {
-        REG ADD $main_key /v $key_name /t REG_DWORD /d 0x1 /f
-        Write-Host -ForegroundColor Green Switched to Double Pinyin
+    $current = 0
+    $item = Get-ItemProperty -Path $main_key -ErrorAction SilentlyContinue
+    if ($null -ne $item -and $null -ne $item.$key_name) {
+        $current = [int]$item.$key_name
     }
+    if (-not (Test-Path $main_key)) {
+        New-Item -Path $main_key -Force | Out-Null
+    }
+    if ($current -eq 1) {
+        New-ItemProperty -Path $main_key -Name $key_name -Value 0 -PropertyType DWord -Force | Out-Null
+        Write-Host -ForegroundColor Green "Switched to Full Pinyin"
+    } else {
+        New-ItemProperty -Path $main_key -Name $key_name -Value 1 -PropertyType DWord -Force | Out-Null
+        Write-Host -ForegroundColor Green "Switched to Double Pinyin"
+    }
+}
+
+<#
+.SYNOPSIS
+    Register the Xiaohe (小鹤) double pinyin scheme for Microsoft Pinyin if not already present.
+
+.DESCRIPTION
+    User-defined double pinyin schemes live under
+    HKCU:\SOFTWARE\Microsoft\InputMethod\Settings\CHS as values named
+    UserDefinedDoublePinyinScheme<N>, each formatted as: <Name>*<ver>*<sep>*<layout-data>.
+    This function checks whether the Xiaohe layout is already registered by matching the
+    scheme's layout content (the segment after the name) - NOT by name - so a Xiaohe scheme
+    registered under any name is detected. If found, it reports the registered name.
+    Otherwise it registers the layout as a new scheme named "XiaoHe".
+#>
+function X.RegisterXiaoHe {
+    $key = "HKCU:\SOFTWARE\Microsoft\InputMethod\Settings\CHS"
+    # Xiaohe double-pinyin layout (name-independent content; the segment after the scheme name).
+    $xiaoheLayout = '2*^*iuvdjhcwfg^xmlnpbksqszxkrltvyovt'
+
+    if (-not (Test-Path $key)) {
+        New-Item -Path $key -Force | Out-Null
+    }
+
+    $item = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+    $indices = @()
+    $existingName = $null
+    if ($null -ne $item) {
+        foreach ($prop in $item.PSObject.Properties) {
+            if ($prop.Name -match '^UserDefinedDoublePinyinScheme(\d+)$') {
+                $indices += [int]$Matches[1]
+                if ($null -eq $existingName) {
+                    $val = [string]$prop.Value
+                    $star = $val.IndexOf('*')
+                    $content = if ($star -ge 0) { $val.Substring($star + 1) } else { '' }
+                    if ($content -eq $xiaoheLayout) {
+                        $existingName = if ($star -ge 0) { $val.Substring(0, $star) } else { $val }
+                    }
+                }
+            }
+        }
+    }
+
+    if ($null -ne $existingName) {
+        Write-Host -ForegroundColor Green "Xiaohe double pinyin is already registered (name: $existingName)."
+        return
+    }
+
+    # Pick the first free index so scheme indices stay contiguous.
+    $n = 0
+    while ($indices -contains $n) { $n++ }
+    $valueName = "UserDefinedDoublePinyinScheme$n"
+    New-ItemProperty -Path $key -Name $valueName -Value ("XiaoHe*" + $xiaoheLayout) -PropertyType String -Force | Out-Null
+    Write-Host -ForegroundColor Green "Registered Xiaohe double pinyin as '$valueName' (name: XiaoHe)."
 }

@@ -181,11 +181,12 @@ function X.WinUp {
 
 .PARAMETER Location
     A base folder path. When specified, winget installs the app to Location\AppName using the -l option.
+    When omitted, winget uses its default install location.
 #>
 function X.WinIn {
     param (
         [string[]]$Apps,
-        [string]$Location = "C:\APPs"
+        [string]$Location
     )
 
     if ($Apps.Count -eq 0) {
@@ -196,23 +197,63 @@ function X.WinIn {
     foreach ($app in $Apps) {
         $wingetArgs = @("--accept-package-agreements", "--accept-source-agreements", "--architecture", "x64", "--silent")
         if ($app.Contains(".")) {
-            if ($Location -and !(Test-Path $Location)) {
-                Write-Host -ForegroundColor Yellow "Warning: Location '$Location' does not exist, creating it..."
-                New-Item -Path $Location -ItemType Directory -Force | Out-Null
-            }
-            $parts = $app.Split(".", 2)
-            $dir = Join-Path $Location $parts[1]
-            $dir = [System.IO.Path]::GetFullPath($dir)
-            Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
-            $wingetArgs += @("-l", "$dir", "--id", "$app")
-        } else {
             if ($Location) {
-                Write-Host -ForegroundColor Yellow "Warning: -Location is ignored for '$app' (no dotted ID). Installing to default location."
+                if (!(Test-Path $Location)) {
+                    Write-Host -ForegroundColor Yellow "Warning: Location '$Location' does not exist, creating it..."
+                    New-Item -Path $Location -ItemType Directory -Force | Out-Null
+                }
+                $parts = $app.Split(".", 2)
+                $dir = Join-Path $Location $parts[1]
+                $dir = [System.IO.Path]::GetFullPath($dir)
+                Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
+                $wingetArgs += @("-l", "$dir", "--id", "$app")
+            } else {
+                Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
+                $wingetArgs += @("--id", "$app")
             }
+        } else {
             Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
             $wingetArgs += @("$app")
         }
         & $script:_InvokeWinget_ "install" $wingetArgs
+
+        # Try to show the actual install location (only for dotted IDs where we have an exact --id).
+        if ($app.Contains(".")) {
+            $locationFound = $false
+            $isInstalled = $false
+            $listOutput = winget list --id $app --details 2>$null | Out-String
+            if ($listOutput -match 'Installed Location:\s*(.+?)(?:\r?\n|$)') {
+                Write-Host -ForegroundColor Cyan "    Installed Location: $($Matches[1].Trim())"
+                $locationFound = $true
+                $isInstalled = $true
+            } else {
+                # Fallback: search the registry uninstall keys.
+                $pkgName = $app.Split(".", 2)[1]
+                $uninstallRegPaths = @(
+                    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+                    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
+                    "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+                )
+                foreach ($regPath in $uninstallRegPaths) {
+                    $found = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue |
+                        Where-Object { $_.DisplayName -like "*$pkgName*" -or $_.PSChildName -like "*$pkgName*" } |
+                        Select-Object -First 1
+                    if ($found) {
+                        $isInstalled = $true
+                        if ($found.InstallLocation) {
+                            Write-Host -ForegroundColor Cyan "    Installed Location: $($found.InstallLocation)"
+                            $locationFound = $true
+                        }
+                        break
+                    }
+                }
+                # Only show the hint if the app is installed but we couldn't determine its location.
+                if ($isInstalled -and -not $locationFound) {
+                    Write-Host -ForegroundColor Yellow "    Unable to determine install location. Try running:"
+                    Write-Host -ForegroundColor Cyan "    winget list --id $app --details"
+                }
+            }
+        }
     }
 }
 

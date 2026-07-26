@@ -91,10 +91,10 @@ $script:_InvokeWinget_ = {
         }
         $cmdLine = $parts -join ' '
         if (Get-Command sudo -ErrorAction SilentlyContinue) {
-            Write-Host -ForegroundColor Yellow ">>> winget failed with exit code $exitCode. To retry with elevation, run:"
+            Write-Host -ForegroundColor Red ":( winget failed with exit code $exitCode. To retry with elevation, run:"
             Write-Host -ForegroundColor Cyan "    sudo $cmdLine"
         } else {
-            Write-Host -ForegroundColor Yellow ">>> winget failed with exit code $exitCode. To retry with elevation, run this in an elevated terminal:"
+            Write-Host -ForegroundColor Red ":( winget failed with exit code $exitCode. To retry with elevation, run this in an elevated terminal:"
             Write-Host -ForegroundColor Cyan "    $cmdLine"
         }
     }
@@ -249,7 +249,7 @@ function X.WinIn {
                 }
                 # Only show the hint if the app is installed but we couldn't determine its location.
                 if ($isInstalled -and -not $locationFound) {
-                    Write-Host -ForegroundColor Yellow "    Unable to determine install location. Try running:"
+                    Write-Host -ForegroundColor Yellow "Unable to determine install location. Try running:"
                     Write-Host -ForegroundColor Cyan "    winget list --id $app --details"
                 }
             }
@@ -416,7 +416,7 @@ function X.GetSystemProxy {
 
         return @{ Enabled = $true; HTTP = $http; HTTPS = $https; Override = $override }
     } catch {
-        Write-Host ":( Failed to read system proxy settings: $_" -ForegroundColor Yellow
+        Write-Host ":( Failed to read system proxy settings: $_" -ForegroundColor Red
         return $null
     }
 }
@@ -478,7 +478,7 @@ function X.SetProxy {
 
     if ($useCustomProxy) {
         if ([string]::IsNullOrEmpty($ProxyServer)) {
-            Write-Host ":( User requested clearing proxy, removing HTTP_PROXY and HTTPS_PROXY." -ForegroundColor Yellow
+            Write-Host ":( User requested clearing proxy, removing HTTP_PROXY and HTTPS_PROXY." -ForegroundColor Red
             Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
             Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
         } else {
@@ -486,7 +486,7 @@ function X.SetProxy {
             $httpProxy = $proxies[0]
             $httpsProxy = $proxies[1]
             if (-not $httpProxy -and -not $httpsProxy) {
-                Write-Host ":( Unable to parse -ProxyServer value: '$ProxyServer'; no proxy variables set." -ForegroundColor Yellow
+                Write-Host ":( Unable to parse -ProxyServer value: '$ProxyServer'; no proxy variables set." -ForegroundColor Red
                 Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
                 Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
             }
@@ -498,7 +498,7 @@ function X.SetProxy {
             $httpProxy = $sysProxy.HTTP
             $httpsProxy = $sysProxy.HTTPS
         } else {
-            Write-Host ":( System proxy is not enabled or not configured; clearing proxy variables." -ForegroundColor Yellow
+            Write-Host ":( System proxy is not enabled or not configured; clearing proxy variables." -ForegroundColor Red
             Remove-Item -Path Env:HTTP_PROXY -ErrorAction SilentlyContinue
             Remove-Item -Path Env:HTTPS_PROXY -ErrorAction SilentlyContinue
         }
@@ -517,7 +517,7 @@ function X.SetProxy {
     $useCustomNoProxy = $PSBoundParameters.ContainsKey('NoProxy')
     if ($useCustomNoProxy) {
         if ([string]::IsNullOrEmpty($NoProxy)) {
-            Write-Host ":( User requested clearing NO_PROXY." -ForegroundColor Yellow
+            Write-Host "User requested clearing NO_PROXY." -ForegroundColor Yellow
             Remove-Item -Path Env:NO_PROXY -ErrorAction SilentlyContinue
         } else {
             $noProxyFormatted = $NoProxy -replace ';', ',' -replace '\s+', ''
@@ -569,6 +569,6 @@ function X.UnsetProxy {
             Write-Host ":) Removed $name" -ForegroundColor Green
         }
     } else {
-        Write-Host ":( No proxy environment variables were set." -ForegroundColor Yellow
+        Write-Host "No proxy environment variables were set." -ForegroundColor Yellow
     }
 }

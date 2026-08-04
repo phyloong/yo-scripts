@@ -17,10 +17,10 @@ pwsh -NoProfile -Command "[void][System.Management.Automation.Language.Parser]::
 
 ## Loading architecture
 
-`powershell/Microsoft.PowerShell_profile.ps1` is the entry point. To enable the project on a machine, add one line to `$PROFILE`:
+`powershell/DOLLAR_PROFILE.ps1` is the entry point. To enable the project on a machine, add one line to `$PROFILE`:
 
 ```powershell
-. "C:\path\to\yo-scripts\powershell\Microsoft.PowerShell_profile.ps1"
+. "C:\path\to\yo-scripts\powershell\DOLLAR_PROFILE.ps1"
 ```
 
 When dot-sourced, `$PSScriptRoot` inside it resolves to the repo's `powershell/` directory (not `$PROFILE`'s directory), so the **core scripts** load relative to the repo (the project can live anywhere). **Machine-local extras** (`.completions/`, `.profiles/`) load from next to `$PROFILE`. The entry point:
@@ -34,7 +34,7 @@ Add a new always-loaded script by dropping it into `powershell/core/`; drop mach
 ## Conventions
 
 - **`X.` namespace:** all public functions are prefixed with `X.` (e.g. `X.WinIn`, `X.SleepTimeout`).
-- **Language consistency in comments:** files are written in English; keep comment-block code examples (e.g. the `<repo-path>` placeholder in `Microsoft.PowerShell_profile.ps1`) in English too. The README is bilingual and uses `<仓库路径>` / `<repo-path>` per language, but that's a docs convention, not a license to mix languages inside a single file.
+- **Language consistency in comments:** files are written in English; keep comment-block code examples (e.g. the `<repo-path>` placeholder in `DOLLAR_PROFILE.ps1`) in English too. The README is bilingual and uses `<仓库路径>` / `<repo-path>` per language, but that's a docs convention, not a license to mix languages inside a single file.
 - **Private/helper encapsulation:** Prefer local ScriptBlocks (`$helper = { ... }`) defined inside the public function over module-level `X._Name_` functions. ScriptBlocks are truly invisible to `Get-Command`, tab-completion, and direct invocation — PowerShell's native scope isolation. Call with `& $helper $arg` (call operator). The `X._Name_` naming convention is retained only for helpers shared across multiple public functions (e.g. `X._InvokeWinget_` is shared by `X.WinIn`/`X.WinUp`/`X.WinRm`); new single-consumer helpers must use the ScriptBlock pattern. Key rules:
   - Define all `$helper = { ... }` at the top of the function body, before main logic.
   - Call with `& $helper $arg1 $arg2` — `$helper $arg` alone is treated as a string.

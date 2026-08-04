@@ -1,9 +1,9 @@
-# Microsoft.PowerShell_profile.ps1 - yo-scripts entry point.
+# DOLLAR_PROFILE.ps1 - yo-scripts entry point.
 #
 # Enable on any machine by adding this ONE line to your $PROFILE
 # (run `echo $PROFILE` to see its path; create the file if it does not exist):
 #
-#     . "<repo-path>\powershell\Microsoft.PowerShell_profile.ps1"
+#     . "<repo-path>\powershell\DOLLAR_PROFILE.ps1"
 #
 # Core scripts load relative to this file via $PSScriptRoot (the repo), so the repo
 # can live anywhere. Machine-local extras (.completions / .profiles) load from next
@@ -48,6 +48,12 @@ Set-PSReadLineKeyHandler -Chord Ctrl+Backspace -Function BackwardKillWord
 Set-PSReadLineKeyHandler -Chord Alt+Backspace -Function KillWord
 Set-PSReadLineKeyHandler -Chord Ctrl+Delete -Function BackwardKillWord
 Set-PSReadLineKeyHandler -Chord Alt+Delete -Function KillWord
+
+# --- Project root for project-aware helpers (e.g. X.SelfUpdate reads this) ---
+# $PSScriptRoot is the directory of this entry point (<repo>/powershell), so the
+# repo root is one level up. Set as an env var so functions can find the repo
+# without having to walk the filesystem.
+$env:YO_SCRIPTS_HOME = Split-Path -Parent $PSScriptRoot
 
 # --- Core scripts (env vars, aliases, functions) from the repo's core/ subfolder ---
 # Loop over every *.ps1 there (no hardcoded names). `foreach` (not ForEach-Object) so

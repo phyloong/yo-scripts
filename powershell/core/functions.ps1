@@ -572,3 +572,76 @@ function X.UnsetProxy {
         Write-Host "No proxy environment variables were set." -ForegroundColor Yellow
     }
 }
+
+# X.SelfUpdate - fast-forward pull for the yo-scripts repo, with safety guards.
+#
+# Repo location comes from $env:YO_SCRIPTS_HOME, which the entry point sets to
+# the repo root when the profile is loaded. Guards: refuse to pull if tracked
+# files have local changes or the branch has no upstream, and always use
+# --ff-only so updating is a single, predictable step. Runs with `git -C` so
+# the caller's CWD is never changed.
+function X.SelfUpdate {
+    $repoRoot = $env:YO_SCRIPTS_HOME
+    if (-not $repoRoot -or -not (Test-Path -LiteralPath (Join-Path $repoRoot '.git'))) {
+        Write-Host -ForegroundColor Red ':( YO_SCRIPTS_HOME is not set or does not point to a git repo.'
+        Write-Host -ForegroundColor Cyan '    Load the yo-scripts profile first; it sets this from its location.'
+        return
+    }
+
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Host -ForegroundColor Red ':( git is not found in PATH. Install Git for Windows and retry.'
+        return
+    }
+
+    $branch = git -C $repoRoot rev-parse --abbrev-ref HEAD 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host -ForegroundColor Red (':( Failed to determine current branch: ' + $branch)
+        return
+    }
+    Write-Host -ForegroundColor Cyan ('Repo:   ' + $repoRoot)
+    Write-Host -ForegroundColor Cyan ('Branch: ' + $branch)
+
+    # Require an upstream so git pull knows where to fetch from.
+    $null = git -C $repoRoot rev-parse --verify --quiet '@{u}'
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host -ForegroundColor Red (':( Branch ' + $branch + ' has no upstream configured.')
+        Write-Host -ForegroundColor Red ('    Set one with: git -C ' + $repoRoot + ' branch --set-upstream-to origin/' + $branch)
+        return
+    }
+
+    # Refuse to pull if tracked files have local changes (untracked files don't block pull).
+    $dirty = $false
+    $null = git -C $repoRoot diff --quiet
+    if ($LASTEXITCODE -ne 0) { $dirty = $true }
+    $null = git -C $repoRoot diff --cached --quiet
+    if ($LASTEXITCODE -ne 0) { $dirty = $true }
+    if ($dirty) {
+        Write-Host -ForegroundColor Red ':( Working tree has uncommitted changes; refusing to pull.'
+        Write-Host -ForegroundColor Cyan '    Commit, stash, or revert them first. Current status:'
+        & git -C $repoRoot status --porcelain | ForEach-Object {
+            Write-Host -ForegroundColor Yellow ('    ' + $_)
+        }
+        return
+    }
+
+    $before = git -C $repoRoot rev-parse HEAD
+    Write-Host -ForegroundColor Cyan 'Pulling (fast-forward only)...'
+
+    git -C $repoRoot pull --ff-only
+    $pullExit = $LASTEXITCODE
+    $after = git -C $repoRoot rev-parse HEAD
+
+    if ($pullExit -ne 0) {
+        Write-Host -ForegroundColor Red (':( git pull failed (exit ' + $pullExit + '). The branch may have diverged; resolve manually.')
+        return
+    }
+    if ($before -eq $after) {
+        Write-Host -ForegroundColor Green ':) Already up to date.'
+    } else {
+        $count = git -C $repoRoot rev-list --count ($before + '..' + $after)
+        $newHead = git -C $repoRoot log -1 --oneline
+        $s = if ($count -eq 1) { '' } else { 's' }
+        Write-Host -ForegroundColor Green (':) Updated (fast-forwarded ' + $count + ' commit' + $s + ').')
+        Write-Host -ForegroundColor Green ('    HEAD: ' + $newHead)
+    }
+}

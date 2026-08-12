@@ -80,16 +80,26 @@ $script:_InvokeWinget_ = {
         [string[]]$ArgsArray
     )
 
+    # Reconstruct the exact winget command line (`winget <subcommand> <args>`) once, so it can be
+    # echoed as a trace when the caller passes -Verbose (like `set -x`) and reused for the failure
+    # hint below. This is the raw command the function executes, not the X.Win* wrapper.
+    $parts = @('winget', $Subcommand)
+    foreach ($a in $ArgsArray) {
+        $parts += if ($a -match '\s') { "`"$a`"" } else { $a }
+    }
+    $cmdLine = $parts -join ' '
+
+    # When an X.Win* wrapper is called with -Verbose, $VerbosePreference='Continue' is set in the
+    # caller's scope (the built-in common parameter on X.WinSe, or a custom switch mirrored onto
+    # $VerbosePreference on the others). This scriptblock inherits that preference, so the actual
+    # winget command is echoed before execution (like `set -x`).
+    if ($VerbosePreference -ne 'SilentlyContinue') {
+        Write-Host -ForegroundColor DarkGray "+ $cmdLine"
+    }
+
     winget $Subcommand @ArgsArray
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
-        # Reconstruct the exact winget command line so the user can re-run it manually with elevation.
-        # This is the raw `winget <subcommand> <args>` the function just executed (not the X.Win* wrapper).
-        $parts = @('winget', $Subcommand)
-        foreach ($a in $ArgsArray) {
-            $parts += if ($a -match '\s') { "`"$a`"" } else { $a }
-        }
-        $cmdLine = $parts -join ' '
         if (Get-Command sudo -ErrorAction SilentlyContinue) {
             Write-Host -ForegroundColor Red ":( winget failed with exit code $exitCode. To retry with elevation, run:"
             Write-Host -ForegroundColor Cyan "    sudo $cmdLine"
@@ -151,11 +161,20 @@ $script:_ResolveProxy_ = {
 
 .PARAMETER Apps
     A list of app IDs.
+
+.PARAMETER Verbose
+    Print the exact winget command line before executing it (like `set -x`).
 #>
 function X.WinUp {
     param (
-        [string[]]$Apps
+        [string[]]$Apps,
+        [switch]$Verbose
     )
+
+    # Mirror the -Verbose switch onto $VerbosePreference so $script:_InvokeWinget_ echoes the
+    # winget command before running it (like `set -x`). These wrappers stay simple functions
+    # (no [CmdletBinding()]) to preserve their existing positional binding.
+    if ($Verbose) { $VerbosePreference = 'Continue' }
 
     if ($Apps.Count -eq 0) {
         & $script:_InvokeWinget_ "upgrade" @()
@@ -182,12 +201,21 @@ function X.WinUp {
 .PARAMETER Location
     A base folder path. When specified, winget installs the app to Location\AppName using the -l option.
     When omitted, winget uses its default install location.
+
+.PARAMETER Verbose
+    Print the exact winget command line before executing it (like `set -x`).
 #>
 function X.WinIn {
     param (
         [string[]]$Apps,
-        [string]$Location
+        [string]$Location,
+        [switch]$Verbose
     )
+
+    # Mirror the -Verbose switch onto $VerbosePreference so $script:_InvokeWinget_ echoes the
+    # winget command before running it (like `set -x`). This wrapper stays a simple function
+    # (no [CmdletBinding()]) to preserve its existing positional binding.
+    if ($Verbose) { $VerbosePreference = 'Continue' }
 
     if ($Apps.Count -eq 0) {
         Write-Host -ForegroundColor Red "Empty array. Exiting..."
@@ -221,6 +249,9 @@ function X.WinIn {
         if ($app.Contains(".")) {
             $locationFound = $false
             $isInstalled = $false
+            if ($VerbosePreference -ne 'SilentlyContinue') {
+                Write-Host -ForegroundColor DarkGray "+ winget list --id $app --details"
+            }
             $listOutput = winget list --id $app --details 2>$null | Out-String
             if ($listOutput -match 'Installed Location:\s*(.+?)(?:\r?\n|$)') {
                 Write-Host -ForegroundColor Cyan "    Installed Location: $($Matches[1].Trim())"
@@ -263,11 +294,20 @@ function X.WinIn {
 
 .PARAMETER Apps
     A list of app IDs.
+
+.PARAMETER Verbose
+    Print the exact winget command line before executing it (like `set -x`).
 #>
 function X.WinRm {
     param (
-        [string[]]$Apps
+        [string[]]$Apps,
+        [switch]$Verbose
     )
+
+    # Mirror the -Verbose switch onto $VerbosePreference so $script:_InvokeWinget_ echoes the
+    # winget command before running it (like `set -x`). This wrapper stays a simple function
+    # (no [CmdletBinding()]) to preserve its existing positional binding.
+    if ($Verbose) { $VerbosePreference = 'Continue' }
 
     if ($Apps.Count -eq 0) {
         Write-Host -ForegroundColor Red "Empty array."
@@ -290,8 +330,14 @@ function X.WinRm {
 
 .PARAMETER Apps
     A pattern string.
+
+.PARAMETER Verbose
+    Print the exact winget command line before executing it (like `set -x`).
 #>
 function X.WinSe {
+    # Already advanced via [Parameter(Mandatory)], so -Verbose is the built-in common parameter:
+    # passing it sets $VerbosePreference, which $script:_InvokeWinget_ inherits to echo the winget
+    # command before running it (like `set -x`). No [CmdletBinding()] needed.
     param (
         [Parameter(Mandatory)]
         [string]$Ptn

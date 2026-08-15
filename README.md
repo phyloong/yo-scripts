@@ -39,7 +39,7 @@ pwsh -File .\setup.ps1
 . "<仓库路径>\powershell\DOLLAR_PROFILE.ps1"
 ```
 
-该入口会自动加载仓库 `core/` 子目录下的核心脚本；并从 `$PROFILE` 所在目录加载 `.completions/`、`.profiles/` 子目录中的脚本（机器本地的补全与片段）。仓库可放在任意位置，无需把仓库脚本复制到 `$PROFILE` 所在目录。
+该入口会自动加载仓库 `core/` 子目录下的核心脚本；并从 `$PROFILE` 所在目录加载 `.completions/`、`.profiles/` 子目录中的脚本（机器本地的补全与片段）。在 PowerShell 7 下还会同时加载 `WindowsPowerShell` 目录（5.1 的配置目录）下的扩展，两个 shell 共享同一份本地配置。仓库可放在任意位置，无需把仓库脚本复制到 `$PROFILE` 所在目录。
 
 ### 方式二：手动加载单个脚本
 

@@ -7,7 +7,9 @@
 #
 # Core scripts load relative to this file via $PSScriptRoot (the repo), so the repo
 # can live anywhere. Machine-local extras (.completions / .profiles) load from next
-# to $PROFILE. You never need to copy the repo's scripts into $PROFILE's directory.
+# to $PROFILE; under PS 7 they also load from the sibling WindowsPowerShell
+# directory (PS 5.1's home), so both shells share one extras directory. You never
+# need to copy the repo's scripts into $PROFILE's directory.
 
 # --- Optional modules (uncomment after installing, e.g. `Install-Module posh-git`) ---
 # PowerShellGet\Install-Module posh-git -Scope AllUsers -Force
@@ -69,15 +71,37 @@ if (Test-Path $coreDir) {
 }
 
 # --- Machine-local extras: .completions / .profiles live next to $PROFILE (not in the repo) ---
+# PS 7's $PROFILE lives in Documents\PowerShell while 5.1's lives in
+# Documents\WindowsPowerShell. Under PS 7, also load the WindowsPowerShell
+# directory's extras so one shared directory (WindowsPowerShell) serves both
+# shells; keep machine-local fragments in a single place.
+#
+# Extras echo their full path (two candidate dirs now), but with a leading
+# home-directory prefix swapped for "~" to keep the line compact.
+$shortenPath = {
+    param($Path)
+    $prefix = @("$env:USERPROFILE", "$HOME") | Where-Object { $_ } |
+        Sort-Object Length -Descending | Select-Object -First 1
+    if ($prefix -and $Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        return '~' + $Path.Substring($prefix.Length)
+    }
+    return $Path
+}
 if ($PROFILE) {
     $profileDir = Split-Path -Parent $PROFILE
-    $PwshDirs = @{ completion = '.completions'; script = '.profiles' }
-    foreach ($kv in $PwshDirs.GetEnumerator()) {
-        $tmpDir = Join-Path -Path $profileDir -ChildPath $kv.Value
-        if (Test-Path $tmpDir) {
-            foreach ($f in Get-ChildItem -Path (Join-Path $tmpDir '*') -Include *.ps1 -File) {
-                Write-Host -ForegroundColor Green "Loading $($kv.Key): $($f.Name)"
-                . $f.FullName
+    $extraDirs = @($profileDir)
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        $sharedDir = Join-Path (Split-Path -Parent $profileDir) 'WindowsPowerShell'
+        if ((Test-Path $sharedDir) -and ($sharedDir -ne $profileDir)) { $extraDirs += $sharedDir }
+    }
+    foreach ($extraDir in $extraDirs) {
+        foreach ($dirName in @('.completions', '.profiles')) {
+            $tmpDir = Join-Path -Path $extraDir -ChildPath $dirName
+            if (Test-Path $tmpDir) {
+                foreach ($f in Get-ChildItem -Path (Join-Path $tmpDir '*') -Include *.ps1 -File) {
+                    Write-Host -ForegroundColor Green "Loading $(& $shortenPath $f.FullName)"
+                    . $f.FullName
+                }
             }
         }
     }

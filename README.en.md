@@ -39,7 +39,7 @@ After cloning the repo, add a single line to your PowerShell profile `$PROFILE` 
 . "<repo-path>\powershell\DOLLAR_PROFILE.ps1"
 ```
 
-This entry point auto-loads the core scripts under the repo's `core/` subfolder, and loads machine-local scripts under `.completions/` and `.profiles/` from next to `$PROFILE` when present. The repo can live anywhere - no need to copy the repo's scripts into `$PROFILE`'s directory.
+This entry point auto-loads the core scripts under the repo's `core/` subfolder, and loads machine-local scripts under `.completions/` and `.profiles/` from next to `$PROFILE` when present. Under PowerShell 7 it also loads extras from the `WindowsPowerShell` directory (the 5.1 profile home), so both shells share one local config. The repo can live anywhere - no need to copy the repo's scripts into `$PROFILE`'s directory.
 
 ### Option 2: Load individual scripts manually
 

@@ -27,7 +27,7 @@ When dot-sourced, `$PSScriptRoot` inside it resolves to the repo's `powershell/`
 
 1. Sets PSReadLine options and key handlers.
 2. Loops over every `*.ps1` in the `core/` subfolder under `$PSScriptRoot` (env vars, aliases, functions - no hardcoded filenames) and dot-sources them. This uses a `foreach` loop, **not** `ForEach-Object` - the latter runs its block in a child scope, so dot-sourced definitions would not persist; `foreach` runs in the current scope. Files load sorted by name.
-3. Auto-loads `*.ps1` from `.completions/` and `.profiles/` subdirectories **next to `$PROFILE`** (machine-local extras - completions/fragments that vary per machine), not from the repo. `$PROFILE` is a session-scoped automatic variable (the user's profile path), independent of where this file lives.
+3. Auto-loads `*.ps1` from `.completions/` and `.profiles/` subdirectories **next to `$PROFILE`** (machine-local extras - completions/fragments that vary per machine), not from the repo. `$PROFILE` is a session-scoped automatic variable (the user's profile path), independent of where this file lives. Under PS 7 (`$PSVersionTable.PSVersion.Major -ge 6`), extras also load from the sibling `WindowsPowerShell` directory (PS 5.1's profile home, i.e. `Documents\WindowsPowerShell`), so both shells share one extras directory.
 
 Add a new always-loaded script by dropping it into `powershell/core/`; drop machine-local fragments into `.profiles/` (or `.completions/`) next to `$PROFILE`.
 

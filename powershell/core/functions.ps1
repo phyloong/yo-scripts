@@ -217,6 +217,61 @@ function X.WinIn {
     # (no [CmdletBinding()]) to preserve its existing positional binding.
     if ($Verbose) { $VerbosePreference = 'Continue' }
 
+    # Derive an install location from the ARP entry that winget's "Local Identifier" line
+    # (e.g. ARP\Machine\X86\{product-code}) points to. Some installers (Cangjie, QQ, ...)
+    # never write InstallLocation, so winget list --details shows no location; their
+    # uninstaller or icon executable usually lives inside the install directory instead.
+    # MSI-based and burn-bundle installers are deliberately NOT derived from (msiexec
+    # points at a system binary, Package Cache holds cached bundles), so they stay
+    # unresolved. Returns $null when no ARP identifier is present, otherwise an
+    # object with Found (identifier resolved), Location and Derived (location was inferred
+    # from an executable path rather than read from InstallLocation).
+    $resolveArpLocation = {
+        param ($ListOutput)
+        $arpPath = $null
+        if ($ListOutput -match 'Local Identifier:\s*ARP\\Machine\\X64\\(.+?)(?:\r?\n|$)') {
+            $arpPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($Matches[1].TrimEnd())"
+        } elseif ($ListOutput -match 'Local Identifier:\s*ARP\\Machine\\X86\\(.+?)(?:\r?\n|$)') {
+            $arpPath = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$($Matches[1].TrimEnd())"
+        } elseif ($ListOutput -match 'Local Identifier:\s*ARP\\User\\(?:X64\\|X86\\)?(.+?)(?:\r?\n|$)') {
+            # User-scope identifiers carry an architecture segment (ARP\User\X64\<name>),
+            # but HKCU uninstall keys have no WOW6432Node split - drop it and use HKCU.
+            $arpPath = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($Matches[1].TrimEnd())"
+        }
+        if (-not $arpPath) { return $null }
+        $resolved = [pscustomobject]@{ Found = $true; Location = $null; Derived = $false }
+        $arp = Get-ItemProperty -LiteralPath $arpPath -ErrorAction SilentlyContinue
+        if (-not $arp) { return $resolved }
+        if ($arp.InstallLocation) {
+            $resolved.Location = $arp.InstallLocation
+            return $resolved
+        }
+        # Executable paths under "Package Cache" are cached burn bundles, and uninstallers
+        # living in the Windows directory (System32\rundll32 et al.) say nothing about the
+        # app's install directory - skip both. Prefer the uninstaller (often in the install
+        # root or one level below it) over the icon (often in a bin\ subfolder).
+        $windir = "$env:windir"
+        $candidates = @()
+        if ($arp.UninstallString -and $arp.UninstallString -notmatch '(?i)msiexec') {
+            $un = $arp.UninstallString.Trim()
+            if ($un -match '^"([^"]+)"') { $candidates += $Matches[1] }
+            # Unquoted paths may contain spaces (e.g. C:\Program Files (x86)\Foo\uninstall.exe);
+            # match up to ".exe" followed by whitespace or end of string so the whole path wins.
+            elseif ($un -match '(?i)^(.+?\.exe)(?=\s|$)') { $candidates += $Matches[1] }
+        }
+        if ($arp.DisplayIcon) { $candidates += ($arp.DisplayIcon -replace ',\d+\s*$', '').Trim('"') }
+        foreach ($cand in $candidates) {
+            if ($cand -and $cand -notmatch '\\Package Cache\\' -and (Test-Path -LiteralPath $cand)) {
+                $dir = Split-Path $cand -Parent
+                if ($dir -and $dir.StartsWith($windir, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                $resolved.Location = $dir
+                $resolved.Derived = $true
+                break
+            }
+        }
+        return $resolved
+    }
+
     if ($Apps.Count -eq 0) {
         Write-Host -ForegroundColor Red "Empty array. Exiting..."
         return
@@ -258,24 +313,35 @@ function X.WinIn {
                 $locationFound = $true
                 $isInstalled = $true
             } else {
-                # Fallback: search the registry uninstall keys.
-                $pkgName = $app.Split(".", 2)[1]
-                $uninstallRegPaths = @(
-                    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-                    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
-                    "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
-                )
-                foreach ($regPath in $uninstallRegPaths) {
-                    $found = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue |
-                        Where-Object { $_.DisplayName -like "*$pkgName*" -or $_.PSChildName -like "*$pkgName*" } |
-                        Select-Object -First 1
-                    if ($found) {
-                        $isInstalled = $true
-                        if ($found.InstallLocation) {
-                            Write-Host -ForegroundColor Cyan "    Installed Location: $($found.InstallLocation)"
-                            $locationFound = $true
+                # Fallback 1: derive the location from the ARP entry that winget's
+                # "Local Identifier" line points to.
+                $resolved = & $resolveArpLocation $listOutput
+                if ($resolved) { $isInstalled = $true }
+                if ($resolved -and $resolved.Location) {
+                    $suffix = if ($resolved.Derived) { ' (derived)' } else { '' }
+                    Write-Host -ForegroundColor Cyan "    Installed Location: $($resolved.Location)$suffix"
+                    $locationFound = $true
+                }
+                if (-not $locationFound) {
+                    # Fallback 2: search the registry uninstall keys by package name.
+                    $pkgName = $app.Split(".", 2)[1]
+                    $uninstallRegPaths = @(
+                        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+                        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
+                        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+                    )
+                    foreach ($regPath in $uninstallRegPaths) {
+                        $found = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue |
+                            Where-Object { $_.DisplayName -like "*$pkgName*" -or $_.PSChildName -like "*$pkgName*" } |
+                            Select-Object -First 1
+                        if ($found) {
+                            $isInstalled = $true
+                            if ($found.InstallLocation) {
+                                Write-Host -ForegroundColor Cyan "    Installed Location: $($found.InstallLocation)"
+                                $locationFound = $true
+                            }
+                            break
                         }
-                        break
                     }
                 }
                 # Only show the hint if the app is installed but we couldn't determine its location.

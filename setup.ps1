@@ -66,13 +66,19 @@ if (-not (Test-Path $profileFile)) {
     }
 }
 
-# --- Idempotency: skip if the entry point is already referenced (path match, case-insensitive) ---
+# --- Idempotency: skip only if the entry point is already dot-sourced from the profile ---
+# Check for an actual dot-source line (". "<path>") rather than a bare substring match,
+# so a mention in a comment or an unrelated line does not count as configured.
 $existing = Get-Content -Raw $profileFile
 if ($null -eq $existing) { $existing = '' }
 # Normalize separators so a line written with '/' still matches one written with '\'.
 $needle = $entryPath -replace '/', '\'
 $hay    = $existing  -replace '/', '\'
-if ($hay -match [regex]::Escape($needle)) {
+# Accept both quoted (. "path") and bare (. C:\...\x.ps1) dot-source lines, optionally
+# followed by a trailing comment. Lines that merely mention the path do not count.
+$lineRe = '^\s*\.\s*["'']?' + [regex]::Escape($needle) + '["'']?\s*(#.*)?$'
+$already = @($hay -split "`r?`n" | Where-Object { $_ -match $lineRe })
+if ($already.Count -gt 0) {
     Write-Host -ForegroundColor Yellow ":) Already configured - the entry point is already referenced in your profile."
     Write-Host -ForegroundColor Yellow "    If you moved the repo, remove the old line first, then re-run."
     return

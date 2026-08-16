@@ -5,10 +5,13 @@ function X.SleepTimeout {
         [Parameter(Mandatory = $true, ParameterSetName = 'Seconds')]
         [switch]$Set,
         [Parameter(Mandatory = $true, ParameterSetName = 'Hours')]
+        [ValidateRange(0, 315360000)]
         [int]$Hours,
         [Parameter(Mandatory = $true, ParameterSetName = 'Minutes')]
+        [ValidateRange(0, 315360000)]
         [int]$Minutes,
         [Parameter(Mandatory = $true, ParameterSetName = 'Seconds')]
+        [ValidateRange(0, 315360000)]
         [int]$Seconds,
         [Parameter(Mandatory = $true, ParameterSetName = 'Show')]
         [switch]$Show
@@ -29,7 +32,17 @@ function X.SleepTimeout {
             return
         }
     }
-    if ((Get-CimInstance -Class Win32_Battery).BatteryStatus -eq 1) {
+    # Decide AC vs DC. Win32_Battery.BatteryStatus is documented as 1=Other, but in practice a
+    # discharging battery reports 1 (plus 4=Low / 5=Critical); 3 (Full Charge) and 6-9
+    # (Charging*) mean the machine is on AC. No battery (desktop) always means AC.
+    $battery = Get-CimInstance -Class Win32_Battery -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    $onAc = $true
+    if ($battery) {
+        $status = [int]$battery.BatteryStatus
+        $onAc = -not ($status -eq 1 -or $status -eq 4 -or $status -eq 5)
+    }
+    if (-not $onAc) {
         powercfg /SETDCVALUEINDEX $guid SUB_SLEEP STANDBYIDLE $timeout
         Write-Host ":) Set DC sleep timeout to $timeout seconds"
     } else {
@@ -43,18 +56,33 @@ function X.CreateFolderAndShortcut {
         [Parameter(Mandatory = $true)]
         [string]$Path
     )
-    if (!(Test-Path $Path)) {
-        New-Item -Path $Path -ItemType Directory
-        Write-Host ":) Created folder: $Path"
+    # Resolve to an absolute path so relative inputs produce working shortcuts.
+    try {
+        $fullPath = [System.IO.Path]::GetFullPath($Path)
+    } catch {
+        Write-Host ":( Invalid path: $Path" -ForegroundColor Red
+        return
+    }
+    if (!(Test-Path -LiteralPath $fullPath)) {
+        New-Item -Path $fullPath -ItemType Directory
+        Write-Host ":) Created folder: $fullPath"
     } else {
-        Write-Host ":( Folder already exists: $Path"
+        Write-Host ":( Folder already exists: $fullPath"
     }
     $desktopPath = [Environment]::GetFolderPath("Desktop")
-    $shortcutPath = Join-Path $desktopPath "$(Split-Path $Path -Leaf).lnk"
+    $leaf = Split-Path $fullPath -Leaf
+    if (-not $leaf) {
+        # Drive or UNC share root: Split-Path yields no leaf there (and -Qualifier can throw
+        # on UNC under 5.1), so derive a sanitizable root name instead.
+        $leaf = $fullPath.TrimEnd('\', '/')
+    }
+    $leaf = $leaf -replace '[\\/:]', ''
+    if (-not $leaf) { $leaf = 'Folder' }
+    $shortcutPath = Join-Path $desktopPath "$leaf.lnk"
     if (!(Test-Path $shortcutPath)) {
         $WScriptShell = New-Object -ComObject WScript.Shell
         $shortcut = $WScriptShell.CreateShortcut($shortcutPath)
-        $shortcut.TargetPath = $Path
+        $shortcut.TargetPath = $fullPath
         $shortcut.Save()
         Write-Host ":) Created shortcut: $shortcutPath"
     } else {
@@ -67,6 +95,10 @@ function X.GetTarget {
         [Parameter(Mandatory = $true)]
         [string]$Path
     )
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Write-Host ":( Shortcut not found: $Path" -ForegroundColor Yellow
+        return
+    }
     $WScriptShell = New-Object -ComObject WScript.Shell
     $shortcut = $WScriptShell.CreateShortcut($Path)
     Write-Host $shortcut.TargetPath
@@ -229,11 +261,14 @@ function X.WinIn {
     $resolveArpLocation = {
         param ($ListOutput)
         $arpPath = $null
-        if ($ListOutput -match 'Local Identifier:\s*ARP\\Machine\\X64\\(.+?)(?:\r?\n|$)') {
+        # Match the ARP path (ARP\Machine\X64\<id>) directly instead of the heading:
+        # winget localizes the "Local Identifier:" label (e.g. zh-CN), but the value is
+        # always ASCII, so matching it alone works on any language.
+        if ($ListOutput -match 'ARP\\Machine\\X64\\([^\r\n]+)') {
             $arpPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($Matches[1].TrimEnd())"
-        } elseif ($ListOutput -match 'Local Identifier:\s*ARP\\Machine\\X86\\(.+?)(?:\r?\n|$)') {
+        } elseif ($ListOutput -match 'ARP\\Machine\\X86\\([^\r\n]+)') {
             $arpPath = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$($Matches[1].TrimEnd())"
-        } elseif ($ListOutput -match 'Local Identifier:\s*ARP\\User\\(?:X64\\|X86\\)?(.+?)(?:\r?\n|$)') {
+        } elseif ($ListOutput -match 'ARP\\User\\(?:X64\\|X86\\)?([^\r\n]+)') {
             # User-scope identifiers carry an architecture segment (ARP\User\X64\<name>),
             # but HKCU uninstall keys have no WOW6432Node split - drop it and use HKCU.
             $arpPath = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($Matches[1].TrimEnd())"
@@ -286,15 +321,26 @@ function X.WinIn {
                     New-Item -Path $Location -ItemType Directory -Force | Out-Null
                 }
                 $parts = $app.Split(".", 2)
-                $dir = Join-Path $Location $parts[1]
-                $dir = [System.IO.Path]::GetFullPath($dir)
-                Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
-                $wingetArgs += @("-l", "$dir", "--id", "$app")
+                $sub = $parts[1]
+                # Guard the derived folder name: reject empty names and anything that could
+                # escape $Location (path separators or ".."), falling back to the default location.
+                if ([string]::IsNullOrEmpty($sub) -or $sub -match '[\\/:]' -or $sub -match '\.\.') {
+                    Write-Host -ForegroundColor Yellow "Warning: app name '$sub' is unsafe for -Location; installing to default location."
+                    $wingetArgs += @("--id", "$app")
+                } else {
+                    $dir = Join-Path $Location $sub
+                    $dir = [System.IO.Path]::GetFullPath($dir)
+                    Write-Host -ForegroundColor Green ">>> Installing $app -> $dir ..."
+                    $wingetArgs += @("-l", "$dir", "--id", "$app")
+                }
             } else {
                 Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
                 $wingetArgs += @("--id", "$app")
             }
         } else {
+            if ($Location) {
+                Write-Host -ForegroundColor Yellow "Warning: -Location is ignored for non-dotted query '$app'."
+            }
             Write-Host -ForegroundColor Green ">>> Installing $app (default location) ..."
             $wingetArgs += @("$app")
         }
@@ -308,8 +354,17 @@ function X.WinIn {
                 Write-Host -ForegroundColor DarkGray "+ winget list --id $app --details"
             }
             $listOutput = winget list --id $app --details 2>$null | Out-String
-            if ($listOutput -match 'Installed Location:\s*(.+?)(?:\r?\n|$)') {
-                Write-Host -ForegroundColor Cyan "    Installed Location: $($Matches[1].Trim())"
+            $installedLocation = $null
+            if ($listOutput -match 'Installed Location:\s*([^\r\n]+)') {
+                $installedLocation = $Matches[1].Trim()
+            } elseif ((($listOutput -replace '\b[a-z][a-z0-9+.\-]*://[^\s;]*', '') -match '(?<![A-Za-z0-9])([A-Za-z]:[\\/][^\r\n]*)')) {
+                # winget localizes the "Installed Location:" heading (e.g. zh-CN), so the
+                # English label is absent; the value is still an absolute Windows path.
+                # URL tokens are stripped first so a "C:/..." inside a URL cannot match.
+                $installedLocation = $Matches[1].Trim()
+            }
+            if ($installedLocation) {
+                Write-Host -ForegroundColor Cyan "    Installed Location: $installedLocation"
                 $locationFound = $true
                 $isInstalled = $true
             } else {
@@ -439,7 +494,7 @@ function X.SwitchIm {
 
 <#
 .SYNOPSIS
-    Register the Xiaohe (小鹤) double pinyin scheme for Microsoft Pinyin if not already present.
+    Register the Xiaohe double pinyin scheme for Microsoft Pinyin if not already present.
 
 .DESCRIPTION
     User-defined double pinyin schemes live under
@@ -449,8 +504,18 @@ function X.SwitchIm {
     scheme's layout content (the segment after the name) - NOT by name - so a Xiaohe scheme
     registered under any name is detected. If found, it reports the registered name.
     Otherwise it registers the layout as a new scheme named "XiaoHe".
+
+    By default the function also makes Xiaohe the active double-pinyin scheme by writing
+    the DoublePinyinScheme DWORD (10 + scheme index; index 10 is the first user-defined
+    scheme). Pass -NoDefault to only register/report without changing the active scheme.
+
+.PARAMETER NoDefault
+    Register (if needed) and report, but do not change the DoublePinyinScheme selection.
 #>
 function X.RegisterXiaoHe {
+    param (
+        [switch]$NoDefault
+    )
     $key = "HKCU:\SOFTWARE\Microsoft\InputMethod\Settings\CHS"
     # Xiaohe double-pinyin layout (name-independent content; the segment after the scheme name).
     $xiaoheLayout = '2*^*iuvdjhcwfg^xmlnpbksqszxkrltvyovt'
@@ -461,16 +526,19 @@ function X.RegisterXiaoHe {
 
     $item = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
     $indices = @()
+    $existingIndex = $null
     $existingName = $null
     if ($null -ne $item) {
         foreach ($prop in $item.PSObject.Properties) {
             if ($prop.Name -match '^UserDefinedDoublePinyinScheme(\d+)$') {
-                $indices += [int]$Matches[1]
-                if ($null -eq $existingName) {
+                $idx = [int]$Matches[1]
+                $indices += $idx
+                if ($null -eq $existingIndex) {
                     $val = [string]$prop.Value
                     $star = $val.IndexOf('*')
                     $content = if ($star -ge 0) { $val.Substring($star + 1) } else { '' }
                     if ($content -eq $xiaoheLayout) {
+                        $existingIndex = $idx
                         $existingName = if ($star -ge 0) { $val.Substring(0, $star) } else { $val }
                     }
                 }
@@ -478,8 +546,22 @@ function X.RegisterXiaoHe {
         }
     }
 
-    if ($null -ne $existingName) {
+    # Make the scheme at the given index the active double-pinyin scheme.
+    # The first user-defined scheme (index 0) maps to DoublePinyinScheme 10.
+    $setDefault = {
+        param($Key, $SchemeIndex)
+        $dw = 10 + $SchemeIndex
+        New-ItemProperty -Path $Key -Name 'DoublePinyinScheme' -Value $dw -PropertyType DWord -Force | Out-Null
+        Write-Host -ForegroundColor Green "Set Xiaohe as the default double-pinyin scheme (DoublePinyinScheme = $dw)."
+    }
+
+    if ($null -ne $existingIndex) {
         Write-Host -ForegroundColor Green "Xiaohe double pinyin is already registered (name: $existingName)."
+        if ($NoDefault) {
+            Write-Host -ForegroundColor Yellow "Leaving the default double-pinyin scheme unchanged (-NoDefault)."
+        } else {
+            & $setDefault $key $existingIndex
+        }
         return
     }
 
@@ -489,6 +571,12 @@ function X.RegisterXiaoHe {
     $valueName = "UserDefinedDoublePinyinScheme$n"
     New-ItemProperty -Path $key -Name $valueName -Value ("XiaoHe*" + $xiaoheLayout) -PropertyType String -Force | Out-Null
     Write-Host -ForegroundColor Green "Registered Xiaohe double pinyin as '$valueName' (name: XiaoHe)."
+
+    if ($NoDefault) {
+        Write-Host -ForegroundColor Yellow "Not setting it as the default double-pinyin scheme (-NoDefault)."
+    } else {
+        & $setDefault $key $n
+    }
 }
 
 <#
